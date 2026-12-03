@@ -1,0 +1,67 @@
+# board
+
+A live management board for a Claude Code session that runs several work streams at once.
+
+Long sessions with parallel work produce long chat reports, and the answers to them become long replies. The
+board moves that exchange to a page you keep open beside the session. Claude writes the state of every work
+stream to it. You answer on it, per item.
+
+## What you get
+
+- **One card per work stream**, with a status, a stable title and a one-line tagline that says what is new, what
+  blocks, or whose move it is. Cards that need you come first, cards with news second.
+- **Three sides per card**: updates and findings (with "New since you last read", what is running, what is next),
+  the items that need you, and the raw transcript of that stream.
+- **Items that need you**: a decision with its options and Claude's recommendation, or an action with the exact
+  command and a Copy button. Every item has a reply box and a Send button.
+- **A free text box on every card**, and a "New work stream" form to open a stream from the page.
+- **"Tell Claude to read the board"**: wakes the session to read your replies. The page also tries this by itself
+  after you send something.
+- **Alerts**: a chime when a new item needs you while the tab is not in front.
+- **An archive** for finished streams, and a log.
+
+## How it works
+
+The page is a published Artifact with its own small database. All content lives in that database, so Claude
+updates a card with one data write and never republishes the page, and what you type is stored at once and
+survives a reload. The page is private to you unless you share it.
+
+## Requirements
+
+- Claude Code with the Artifact tool, including page databases and artifact comments.
+- A claude.ai account that can publish artifacts.
+
+Without these the skill says so and keeps the work in chat.
+
+## Install
+
+```
+claude plugin marketplace add roy651/cc-plugins
+claude plugin install board@cc-plugins
+```
+
+Then run `/reload-plugins` in an open session, or start a new one.
+
+## Use
+
+- Ask for it: "open a board for this work", or `/board open`.
+- Answer on the page. Press "Tell Claude to read the board", or say "read the board" in the chat.
+- `/board <text>` opens a new work stream with that text as its first note.
+
+The board's address is kept in `.claude/board.json` in the project folder, so a later session finds the same
+board.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `skills/board/SKILL.md` | The protocol Claude follows: the data model, how to write a card, how to read replies |
+| `skills/board/board.html` | The page: a generic renderer, published as it is |
+| `commands/board.md` | The `/board` command |
+
+## Limits
+
+- The page cannot be previewed by Claude, so layout problems are reported by you.
+- A host may refuse the page's own attempts to wake Claude. The button and the chat phrase always work.
+- Desktop notifications from the page depend on the browser allowing them for an embedded page. The chime does
+  not.

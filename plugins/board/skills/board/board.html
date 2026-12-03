@@ -1,0 +1,557 @@
+<title>Work Board</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column of work stream cards. A card has two faces, Updates and Needs you. Cards that wait for the
+   operator come first, cards with unread news second, the rest in their own order. The log closes the page. */
+:root {
+  --bg: #ffffff; --surface: #f5f6f9; --line: #dfe2ea; --fg: #171a22; --muted: #5d6474;
+  --accent: #3d3bd1; --accent-soft: #ecebff;
+  --ok: #1b7a4b; --ok-soft: #e3f4ea; --warn: #9a5b00; --warn-soft: #fff1d6;
+  --bad: #b3261e; --bad-soft: #fde7e5; --idle: #5d6474; --idle-soft: #eceef3;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12141a; --surface: #1b1e27; --line: #2e3340; --fg: #e8eaf0; --muted: #9aa1b2;
+  --accent: #a3a1ff; --accent-soft: #26264d;
+  --ok: #6fd3a0; --ok-soft: #173326; --warn: #f0b860; --warn-soft: #3a2c10;
+  --bad: #ff8f86; --bad-soft: #3d1a18; --idle: #9aa1b2; --idle-soft: #262a35; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12141a; --surface: #1b1e27; --line: #2e3340; --fg: #e8eaf0; --muted: #9aa1b2;
+  --accent: #a3a1ff; --accent-soft: #26264d;
+  --ok: #6fd3a0; --ok-soft: #173326; --warn: #f0b860; --warn-soft: #3a2c10;
+  --bad: #ff8f86; --bad-soft: #3d1a18; --idle: #9aa1b2; --idle-soft: #262a35; color-scheme: dark }
+
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; line-height: 1.5;
+  padding-block: 20px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+header.top { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; justify-content: space-between; border-bottom: 2px solid var(--fg); padding-bottom: 10px; }
+header.top h1 { font-size: 22px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+.clock { display: flex; flex-wrap: wrap; gap: 4px 18px; font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.clock b { color: var(--fg); font-weight: 500; }
+.bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; }
+.tally { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; }
+.tally b { font-family: var(--mono); font-weight: 500; }
+.hint { font-size: 13px; color: var(--muted); }
+h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+section { min-width: 0; }
+.stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.empty { color: var(--muted); padding: 10px 0; }
+.err { color: var(--bad); font-size: 13px; }
+
+.stream { border: 1px solid var(--line); border-radius: 4px; min-width: 0; }
+.stream.need { border-color: var(--warn); }
+.stream.unread { border-color: var(--accent); }
+.stream-head { width: 100%; text-align: left; border: 0; background: none; cursor: pointer; padding: 12px 16px; display: grid; grid-template-columns: auto 1fr auto; gap: 4px 12px; align-items: baseline; color: inherit; font: inherit; border-radius: 4px; }
+.stream-head:hover { background: var(--surface); border-color: transparent; }
+.stream-title { font-weight: 600; font-size: 16px; min-width: 0; }
+.stream-line { grid-column: 1 / -1; color: var(--muted); max-width: 80ch; }
+.stream-news { grid-column: 1 / -1; color: var(--accent); font-weight: 500; max-width: 80ch; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: baseline; }
+.pill { font-family: var(--mono); font-size: 12px; padding: 1px 9px; border-radius: 10px; white-space: nowrap; }
+.pill.running { background: var(--accent-soft); color: var(--accent); }
+.pill.you, .pill.needs { background: var(--warn-soft); color: var(--warn); }
+.pill.blocked { background: var(--bad-soft); color: var(--bad); }
+.pill.done { background: var(--ok-soft); color: var(--ok); }
+.pill.parked, .pill.idle, .pill.sentp { background: var(--idle-soft); color: var(--idle); }
+.pill.new { background: var(--accent); color: var(--bg); }
+.stream-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+.tabs { display: flex; gap: 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--surface); }
+.tab { border: 0; border-radius: 0; background: none; padding: 8px 16px; font-size: 13px; font-weight: 500; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tab:hover { color: var(--fg); border-color: transparent; border-bottom-color: var(--line); }
+.tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--fg); background: var(--bg); }
+.tab .n { font-family: var(--mono); margin-left: 4px; }
+.tab.hot[aria-selected="false"] { color: var(--warn); }
+.scene { perspective: 1400px; }
+.face { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; transform-origin: center; backface-visibility: hidden; }
+@keyframes flip { from { transform: rotateY(-88deg); opacity: 0.2; } to { transform: rotateY(0); opacity: 1; } }
+.face.flip { animation: flip 0.32s ease-out; }
+@media (prefers-reduced-motion: reduce) { .face.flip { animation: none; } }
+
+.kv { display: grid; grid-template-columns: 90px 1fr; gap: 4px 12px; margin: 0; }
+.kv dt { color: var(--muted); font-size: 13px; }
+.kv dd { margin: 0; min-width: 0; }
+.sub { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.blocks { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.blocks p { margin: 0; max-width: 72ch; }
+.blocks h4 { margin: 6px 0 0; font-size: 14px; font-weight: 600; }
+.blocks ul { margin: 0; padding-left: 20px; max-width: 72ch; display: flex; flex-direction: column; gap: 3px; }
+.codebox { position: relative; border: 1px solid var(--line); background: var(--surface); border-radius: 4px; min-width: 0; }
+.codebox pre { margin: 0; padding: 10px 12px; padding-right: 64px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; white-space: pre; }
+.codebox.note pre { white-space: pre-wrap; font-family: var(--sans); font-size: 14px; }
+.codebox.tagged { margin-top: 6px; }
+.codebox .tag { position: absolute; left: 12px; top: -9px; background: var(--bg); padding: 0 6px; font-size: 11px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
+.copy { position: absolute; right: 6px; top: 6px; }
+.tablebox { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+
+button { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+button:hover { border-color: var(--fg); }
+button:disabled { opacity: 0.5; cursor: default; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 500; }
+button.opt[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500; }
+button.small { font-size: 12px; padding: 2px 8px; }
+.opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.rec { font-size: 13px; color: var(--muted); }
+textarea { font: inherit; width: 100%; box-sizing: border-box; min-height: 58px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); resize: vertical; }
+input.line { font: inherit; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); }
+input.line:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.newform { border: 1px dashed var(--accent); border-radius: 4px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.item { border-left: 3px solid var(--warn); padding: 2px 0 2px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.item.sent, .item.closed { border-left-color: var(--line); }
+.item-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
+.item-title { font-weight: 600; font-size: 15px; text-wrap: balance; flex: 1 1 260px; min-width: 0; }
+.chip { font-family: var(--mono); font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--idle-soft); color: var(--idle); white-space: nowrap; }
+.said { border-left: 2px solid var(--line); padding: 2px 0 2px 12px; display: flex; flex-direction: column; gap: 2px; }
+.said .who { font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.said.claude { border-left-color: var(--accent); }
+.said .txt { white-space: pre-wrap; max-width: 72ch; }
+.wait { font-size: 13px; color: var(--muted); }
+details.fold > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+details.fold > .stack { margin-top: 10px; }
+.newbox { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; border-radius: 0 4px 4px 0; }
+.newbox ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; max-width: 76ch; }
+.newbox p { margin: 0; max-width: 76ch; }
+.newbox time { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.lead { padding: 0 16px 12px; display: flex; flex-direction: column; gap: 4px; }
+.talk { display: flex; flex-direction: column; gap: 10px; }
+.talk .said .who { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.talk .said .who b { text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; color: var(--fg); }
+.log { font-family: var(--mono); font-size: 12.5px; display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; }
+.log time { color: var(--muted); white-space: nowrap; }
+@media (max-width: 520px) { .kv { grid-template-columns: 1fr; } .stream-head { grid-template-columns: auto 1fr; } .badges { grid-column: 1 / -1; justify-content: flex-start; } }
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <h1 id="boardTitle">Work Board</h1>
+    <div class="clock" id="clock"></div>
+  </header>
+  <div class="bar">
+    <div class="tally" id="tally"></div>
+    <div class="row"><button class="small" id="newStream">New work stream</button><button class="small" id="alerts">Alerts: off</button><button class="small" id="collapseAll">Collapse all</button><button class="small" id="expandAll">Expand all</button><span class="hint" id="tellHint"></span><button class="primary" id="tell" hidden>Tell Claude to read the board</button></div>
+  </div>
+  <div class="err" id="err" hidden></div>
+  <form class="newform" id="newForm" hidden>
+    <label class="sub" for="nsTitle">New work stream</label>
+    <input class="line" id="nsTitle" type="text" maxlength="90" placeholder="A short title that will stay">
+    <textarea id="nsText" placeholder="What you want done, what you already know, and what you want back"></textarea>
+    <div class="row"><button class="primary" type="submit" id="nsSend">Send to Claude</button><button type="button" id="nsCancel">Cancel</button></div>
+  </form>
+  <section>
+    <h2>Work streams</h2>
+    <div class="stack" id="streams"><div class="empty">Loading the board…</div></div>
+  </section>
+  <section id="archiveSec" hidden>
+    <details class="fold" id="archiveFold"><summary id="archiveSum">Archive</summary><div class="stack" id="archive"></div></details>
+  </section>
+  <section>
+    <h2>Log</h2>
+    <div class="log" id="log"></div>
+  </section>
+</div>
+
+<script>
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = String(text); return e; };
+const state = { db: null, comments: null, canTell: "off", streams: [], items: [], log: [], talk: [], reads: [], meta: [], loaded: 0, error: "", told: "" };
+const drafts = {};          // key -> { reply, choice }
+const editing = new Set();  // sent items the operator reopened
+const tabs = {};            // stream id -> "updates" | "needs"
+const expanded = {};        // stream id -> true | false, the operator's explicit choice
+const openFolds = new Set();
+let flipId = "";
+
+function pad(n) { return String(n).padStart(2, "0"); }
+function untilUtc(hour) {
+  const now = new Date(); const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour));
+  if (t <= now) t.setUTCDate(t.getUTCDate() + 1);
+  const m = Math.round((t - now) / 60000); return Math.floor(m / 60) + " h " + pad(m % 60) + " min";
+}
+function boardMeta() { return (state.meta || []).find(m => m.id === "board") || {}; }
+function boardTitle() { return String(boardMeta().title || "Work Board"); }
+function tick() {
+  const now = new Date(); const c = document.getElementById("clock"); c.replaceChildren();
+  const add = (label, value) => { const s = el("span", null, label + " "); s.append(el("b", null, value)); c.append(s); };
+  add("UTC", pad(now.getUTCHours()) + ":" + pad(now.getUTCMinutes()));
+  // Optional countdowns to daily events, set by Claude in the document meta/board: clocks: [{label, utcHour}].
+  for (const k of (boardMeta().clocks || []).slice(0, 4)) if (k && typeof k.utcHour === "number") add(String(k.label || "") + " in", untilUtc(k.utcHour));
+}
+tick(); setInterval(tick, 30000);
+
+function copyButton(text) {
+  const b = el("button", "small copy", "Copy");
+  b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(text); b.textContent = "Copied"; }
+    catch (e) { const pre = b.parentElement.querySelector("pre"); const r = document.createRange(); r.selectNodeContents(pre); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent = "Selected"; }
+    setTimeout(() => { b.textContent = "Copy"; }, 1500);
+  });
+  return b;
+}
+function renderBlocks(blocks) {
+  const box = el("div", "blocks");
+  for (const b of Array.isArray(blocks) ? blocks : []) {
+    if (!b || typeof b !== "object") continue;
+    if (b.t === "p") box.append(el("p", null, b.v));
+    else if (b.t === "h") box.append(el("h4", null, b.v));
+    else if (b.t === "list") { const ul = el("ul"); for (const x of b.v || []) ul.append(el("li", null, x)); box.append(ul); }
+    else if (b.t === "code" || b.t === "note") {
+      const c = el("div", "codebox" + (b.t === "note" ? " note" : "") + (b.label ? " tagged" : ""));
+      if (b.label) c.append(el("span", "tag", b.label));
+      c.append(el("pre", null, b.v), copyButton(String(b.v))); box.append(c);
+    } else if (b.t === "table") {
+      const w = el("div", "tablebox"); const t = el("table");
+      if (b.head) { const tr = el("tr"); for (const h of b.head) tr.append(el("th", null, h)); t.append(tr); }
+      for (const r of b.rows || []) { const tr = el("tr"); for (const x of r) tr.append(el("td", null, x)); t.append(tr); }
+      w.append(t); box.append(w);
+    }
+  }
+  return box;
+}
+function said(who, text, cls) { const d = el("div", "said" + (cls ? " " + cls : "")); d.append(el("div", "who", who), el("div", "txt", text)); return d; }
+function logTalk(stream, item, kind, text) {
+  if (!text || !stream) return;
+  state.db.collection("talk").add({ stream, item: item || "", who: "you", kind, text, at: new Date().toISOString() }).catch(() => {});
+}
+function fail(e) { state.error = "Could not save: " + (e && e.message || "unknown error") + ". Your text is still in the box."; render(); }
+
+async function sendItem(item, patch, button) {
+  if (button) button.disabled = true;
+  try {
+    await state.db.doc("items/" + item.id).update(Object.assign({ status: "answered", repliedAt: new Date().toISOString() }, patch));
+    delete drafts[item.id]; editing.delete(item.id); state.told = "";
+    logTalk(item.stream, item.id, patch.choice === "done" ? "click" : "reply", [patch.choice, patch.reply].filter(Boolean).join("\n"));
+    tellSoon();
+  } catch (e) { fail(e); }
+}
+
+function renderItem(item) {
+  const sent = item.status === "answered" && !editing.has(item.id);
+  const closed = item.status === "closed";
+  const card = el("div", "item" + (sent ? " sent" : "") + (closed ? " closed" : ""));
+  const head = el("div", "item-head");
+  head.append(el("span", "chip", item.kind || "decision"), el("span", "item-title", item.title || ""));
+  card.append(head);
+  if (item.blocks && !closed) card.append(renderBlocks(item.blocks));
+  if (sent || closed) {
+    const mine = [item.choice, item.reply].filter(Boolean).join("\n");
+    if (mine) card.append(said("You", mine));
+    if (item.answer) card.append(said("Claude", item.answer, "claude"));
+    if (sent) {
+      const row = el("div", "row"); row.append(el("span", "wait", unseen(item) ? "Sent, waiting for Claude." : "Claude has read this and is working on it."));
+      const edit = el("button", "small", "Change"); edit.addEventListener("click", () => { editing.add(item.id); drafts[item.id] = { reply: item.reply || "", choice: item.choice || "" }; render(); });
+      row.append(edit); card.append(row);
+    }
+    return card;
+  }
+  if (item.answer) card.append(said("Claude", item.answer, "claude"));
+  const d = drafts[item.id] || (drafts[item.id] = { reply: "", choice: "" });
+  if (Array.isArray(item.options) && item.options.length) {
+    const opts = el("div", "opts");
+    for (const o of item.options) {
+      const b = el("button", "opt", o); b.setAttribute("aria-pressed", String(d.choice === o));
+      b.addEventListener("click", () => { d.choice = d.choice === o ? "" : o; render(); });
+      opts.append(b);
+    }
+    card.append(opts);
+  }
+  if (item.recommend) card.append(el("div", "rec", "Claude recommends: " + item.recommend));
+  const ta = el("textarea"); ta.id = "reply-" + item.id; ta.placeholder = "Anything you want to say on this, also something the card does not ask"; ta.value = d.reply;
+  ta.setAttribute("aria-label", "Reply to: " + (item.title || ""));
+  ta.addEventListener("input", () => { d.reply = ta.value; });
+  card.append(ta);
+  const row = el("div", "row");
+  const s = el("button", "primary", "Send"); s.addEventListener("click", () => { if (d.choice || d.reply.trim()) sendItem(item, { choice: d.choice, reply: d.reply }, s); });
+  row.append(s);
+  if (item.kind === "action") { const done = el("button", null, "Mark done"); done.addEventListener("click", () => sendItem(item, { choice: "done", reply: d.reply }, done)); row.append(done); }
+  card.append(row);
+  return card;
+}
+
+function fold(id, label, children) {
+  const d = el("details", "fold"); d.open = openFolds.has(id);
+  d.addEventListener("toggle", () => { d.open ? openFolds.add(id) : openFolds.delete(id); });
+  d.append(el("summary", null, label)); const s = el("div", "stack"); s.append(...children); d.append(s); return d;
+}
+
+function facts(s) {
+  const mine = state.items.filter(i => i.stream === s.id);
+  const asked = mine.filter(i => i.askedBy !== "you");
+  const open = asked.filter(i => i.status === "open" || editing.has(i.id));
+  const sent = mine.filter(i => i.status === "answered" && !editing.has(i.id));
+  const mark = state.reads.find(r => r.id === s.id);
+  const readAt = [String(s.readAt || ""), String(mark && mark.at || "")].sort().pop();
+  const unread = !!s.updatedAt && String(s.updatedAt) > readAt;
+  return { mine, asked, open, sent, unread, readAt, rank: open.length ? 0 : unread ? 1 : 2 };
+}
+
+function updatesFace(s, f) {
+  const face = el("div", "face");
+  if (f.unread) {
+    const row = el("div", "row");
+    const b = el("button", "primary", "Mark read");
+    b.addEventListener("click", async () => { b.disabled = true; try { await state.db.doc("reads/" + s.id).set({ at: new Date().toISOString() }); } catch (e) { fail(e); } });
+    row.append(b, el("span", "wait", "Marks everything below as read.")); 
+    const fresh = state.talk.filter(t => t.stream === s.id && t.who === "claude" && String(t.at || "") > f.readAt).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    const box = el("div", "newbox"); box.append(el("div", "sub", "New since you last read"));
+    if (fresh.length) { const ul = el("ul"); for (const t of fresh) { const li = el("li"); li.append(el("time", null, String(t.at).slice(11, 16) + " UTC"), document.createTextNode(" " + (t.text || ""))); ul.append(li); } box.append(ul); }
+    else if (s.news) box.append(el("p", null, s.news));
+    box.append(row); face.append(box);
+  }
+  const kv = el("dl", "kv");
+  for (const [k, v] of [["Running", s.running], ["Blocked on", s.blocked], ["Next", s.next]]) if (v) kv.append(el("dt", null, k), el("dd", null, v));
+  if (kv.children.length) face.append(kv);
+  if (Array.isArray(s.blocks) && s.blocks.length) face.append(renderBlocks(s.blocks));
+  const yours = f.mine.filter(i => i.askedBy === "you").sort((a, b) => (a.order || 0) - (b.order || 0));
+  if (yours.length) {
+    face.append(el("div", "sub", "Your notes on this stream"));
+    for (const q of yours) { const c = el("div", "stack"); c.append(said("You", q.reply || q.title || "")); c.append(q.answer ? said("Claude", q.answer, "claude") : el("span", "wait", "Sent, waiting for Claude.")); face.append(c); }
+  }
+  const dk = "ask:" + s.id;
+  const ask = el("textarea"); ask.id = "ask-" + s.id; ask.placeholder = "Write to Claude about this stream: a question, a decision, a correction"; ask.setAttribute("aria-label", "Note on " + (s.title || s.id));
+  ask.value = (drafts[dk] && drafts[dk].reply) || ""; ask.addEventListener("input", () => { drafts[dk] = { reply: ask.value }; });
+  const b = el("button", null, "Send");
+  b.addEventListener("click", async () => {
+    const text = ask.value.trim(); if (!text) return; b.disabled = true;
+    try { await state.db.collection("items").add({ stream: s.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: new Date().toISOString() }); delete drafts[dk]; state.told = ""; logTalk(s.id, "", "note", text); tellSoon(); }
+    catch (e) { fail(e); }
+  });
+  const row = el("div", "row"); row.append(b);
+  if (s.archived || s.state === "done") {
+    const a = el("button", null, s.archived ? "Bring back to the board" : "Move to archive");
+    a.addEventListener("click", async () => { a.disabled = true; try { await state.db.doc("streams/" + s.id).update({ archived: !s.archived }); } catch (e) { fail(e); } });
+    row.append(a);
+  }
+  face.append(ask, row);
+  return face;
+}
+
+function talkFace(s) {
+  const face = el("div", "face");
+  const lines = state.talk.filter(t => t.stream === s.id).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  if (!lines.length) { face.append(el("div", "empty", "Nothing said on this stream yet.")); return face; }
+  const box = el("div", "talk");
+  const kinds = { ask: "asked", answer: "answered", update: "update", reply: "reply", click: "pressed", note: "note", chat: "in the chat" };
+  for (const t of lines) {
+    const item = t.item ? state.items.find(i => i.id === t.item) : null;
+    const d = el("div", "said" + (t.who === "claude" ? " claude" : ""));
+    const who = el("div", "who"); who.append(el("b", null, t.who === "claude" ? "Claude" : "You"));
+    const when = String(t.at || "").slice(5, 16).replace("T", " ");
+    who.append(document.createTextNode(" · " + when + " UTC · " + (kinds[t.kind] || t.kind || "") + (item && t.who !== "claude" ? " on: " + (item.title || "") : "")));
+    d.append(who, el("div", "txt", t.text || "")); box.append(d);
+  }
+  face.append(box); return face;
+}
+
+function needsFace(s, f) {
+  const face = el("div", "face");
+  const byOrder = (a, b) => (a.order || 0) - (b.order || 0);
+  if (!f.open.length) face.append(el("div", "empty", "Nothing on this stream waits for you. Use the box on the Updates side to write anyway."));
+  for (const i of f.open.slice().sort(byOrder)) face.append(renderItem(i));
+  const sent = f.sent.filter(i => i.askedBy !== "you").sort(byOrder);
+  if (sent.length) { face.append(el("div", "sub", "Sent")); for (const i of sent) face.append(renderItem(i)); }
+  const closed = f.asked.filter(i => i.status === "closed").sort(byOrder);
+  if (closed.length) face.append(fold("closed-" + s.id, "Settled (" + closed.length + ")", closed.map(renderItem)));
+  return face;
+}
+
+function renderStream(s) {
+  const f = facts(s);
+  const card = el("div", "stream" + (f.open.length ? " need" : f.unread ? " unread" : ""));
+  const isOpen = s.id in expanded ? expanded[s.id] : (f.rank < 2 && !s.archived);
+  const head = el("button", "stream-head"); head.id = "head-" + s.id; head.setAttribute("aria-expanded", String(isOpen));
+  const st = String(s.state || "idle");
+  head.append(el("span", "pill " + st, st === "you" ? "your move" : st), el("span", "stream-title", s.title || s.id));
+  const badges = el("span", "badges");
+  if (f.open.length) badges.append(el("span", "pill needs", f.open.length + " need" + (f.open.length === 1 ? "s" : "") + " you"));
+  if (f.sent.length) badges.append(el("span", "pill sentp", f.sent.length + " sent"));
+  if (f.unread) badges.append(el("span", "pill new", "new"));
+  badges.append(el("span", "stream-meta", s.updated || ""));
+  head.append(badges);
+  head.addEventListener("click", () => { expanded[s.id] = !isOpen; render(); });
+  card.append(head);
+  if (!isOpen) return card;
+  const lead = el("div", "lead");
+  if (f.unread && s.news) lead.append(el("div", "stream-news", s.news));
+  if (s.summary) lead.append(el("div", "stream-line", s.summary));
+  if (lead.children.length) card.append(lead);
+
+  const tab = tabs[s.id] || (f.open.length ? "needs" : "updates");
+  const bar = el("div", "tabs"); bar.setAttribute("role", "tablist");
+  const mk = (key, label, n, hot) => {
+    const t = el("button", "tab" + (hot ? " hot" : ""), label); t.id = "tab-" + key + "-" + s.id; t.setAttribute("role", "tab"); t.setAttribute("aria-selected", String(tab === key));
+    if (n) t.append(el("span", "n", n));
+    t.addEventListener("click", () => { if (tab !== key) { tabs[s.id] = key; flipId = s.id; render(); } });
+    return t;
+  };
+  bar.append(mk("updates", "Updates and findings", f.unread ? "•" : "", false), mk("needs", "Needs you", f.open.length || "", f.open.length > 0), mk("talk", "Transcript", state.talk.filter(t => t.stream === s.id).length || "", false));
+  card.append(bar);
+  const scene = el("div", "scene");
+  const face = tab === "needs" ? needsFace(s, f) : tab === "talk" ? talkFace(s) : updatesFace(s, f);
+  if (flipId === s.id) { face.classList.add("flip"); flipId = ""; }
+  scene.append(face); card.append(scene);
+  return card;
+}
+
+async function refreshTell() {
+  if (!state.comments) return;
+  try { state.canTell = await state.comments.canSendToClaude(); } catch (e) { state.canTell = "off"; }
+}
+function renderBar() {
+  const all = state.streams.filter(s => !s.archived).map(s => facts(s));
+  const need = all.reduce((n, f) => n + f.open.length, 0);
+  const sent = state.items.filter(i => i.status === "answered" && !editing.has(i.id)).length;
+  const unread = all.filter(f => f.unread).length;
+  const t = document.getElementById("tally"); t.replaceChildren();
+  const add = (n, label) => { const s = el("span"); s.append(el("b", null, n), document.createTextNode(" " + label)); t.append(s); };
+  add(need, need === 1 ? "item needs you" : "items need you"); add(unread, unread === 1 ? "stream has news" : "streams have news"); add(sent, "sent, waiting for Claude");
+  try { document.title = (need ? "(" + need + ") " : "") + boardTitle(); } catch (e) {}
+  document.getElementById("boardTitle").textContent = boardTitle();
+  const btn = document.getElementById("tell"), hint = document.getElementById("tellHint");
+  const fresh = state.items.filter(i => unseen(i) && !editing.has(i.id)).length;
+  btn.hidden = !(state.comments && state.canTell === "available" && fresh > 0);
+  hint.textContent = state.told && fresh > 0 ? state.told : fresh > 0 && btn.hidden ? "Say \"read the board\" in the chat to hand these over." : "";
+}
+
+function render() {
+  const active = document.activeElement; const keep = active && active.id ? { id: active.id, a: active.selectionStart, b: active.selectionEnd } : null;
+  const y = window.scrollY;
+  const err = document.getElementById("err"); err.hidden = !state.error; err.textContent = state.error;
+  const sb = document.getElementById("streams");
+  if (state.loaded < 6 && !state.error) sb.replaceChildren(el("div", "empty", "Loading the board…"));
+  else {
+    const sorted = state.streams.slice().sort((a, b) => facts(a).rank - facts(b).rank || (a.order || 0) - (b.order || 0));
+    const live = sorted.filter(x => !x.archived), old = sorted.filter(x => x.archived);
+    sb.replaceChildren(...live.map(renderStream));
+    document.getElementById("archiveSec").hidden = !old.length;
+    document.getElementById("archiveSum").textContent = "Archive (" + old.length + ")";
+    document.getElementById("archive").replaceChildren(...old.map(renderStream));
+    if (!live.length && !state.error) sb.append(el("div", "empty", "No work streams yet. Claude adds them after each milestone."));
+  }
+  renderBar();
+  const lg = document.getElementById("log"); lg.replaceChildren();
+  for (const l of state.log.slice().sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 60)) lg.append(el("time", null, l.at || ""), el("span", null, l.text || ""));
+  if (keep) { const e = document.getElementById(keep.id); if (e) { e.focus(); try { e.setSelectionRange(keep.a, keep.b); } catch (x) {} } }
+  window.scrollTo(0, y);
+}
+
+// Telling Claude. A press of the button always works where the host allows it. The page also tries by itself:
+// right after a send when nothing was told in the last 5 minutes, and every 5 minutes while replies wait. The
+// host may refuse a send that does not come from a click, so the button and the chat phrase stay as fallbacks.
+let lastTold = 0;
+try { lastTold = Number(localStorage.getItem("board-told") || 0); } catch (e) {}
+// A reply Claude has not read yet: Claude stamps seenAt on an item when it reads the reply.
+function unseen(i) { return i.status === "answered" && !(i.seenAt && String(i.seenAt) >= String(i.repliedAt || "")); }
+function waiting() { return state.items.filter(i => unseen(i) && Date.parse(i.repliedAt || 0) > lastTold); }
+async function tellClaude(byHand) {
+  const n = state.items.filter(unseen).length;
+  if (!n || !state.comments) return false;
+  try {
+    if (await state.comments.canSendToClaude() !== "available") return false;
+    const anchor = await state.comments.anchorFor(document.getElementById("tell"));
+    await state.comments.sendToClaude({ anchor, text: "Read the board: " + n + " replies are waiting in the items collection." });
+    lastTold = Date.now(); try { localStorage.setItem("board-told", String(lastTold)); } catch (e) {}
+    state.told = byHand ? "Sent to Claude. One press is enough." : "Claude was told at " + new Date().toISOString().slice(11, 16) + " UTC.";
+    return true;
+  } catch (e) { if (byHand) state.told = "Could not reach Claude from here. Say \"read the board\" in the chat."; return false; }
+}
+function tellSoon() { if (Date.now() - lastTold > 300000) tellClaude(false).then(ok => { if (ok) render(); }); }
+setInterval(() => { if (waiting().length && Date.now() - lastTold > 300000) tellClaude(false).then(ok => { if (ok) render(); }); }, 300000);
+document.getElementById("tell").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget; btn.disabled = true;
+  await tellClaude(true); render();
+  setTimeout(() => { btn.disabled = false; }, 60000);
+});
+
+// Alerts: a short chime, and a desktop notification where the browser allows one, when a new item needs the
+// operator while this tab is not in front. Sound needs one click on the page after each load.
+const alerts = { on: false, known: null, ctx: null };
+try { alerts.on = localStorage.getItem("board-alerts") === "1"; } catch (e) {}
+function armSound() {
+  if (!alerts.ctx) { try { alerts.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+  if (alerts.ctx && alerts.ctx.state === "suspended") alerts.ctx.resume().catch(() => {});
+}
+function chime() {
+  const c = alerts.ctx; if (!c) return;
+  try {
+    const t = c.currentTime;
+    for (const [freq, delay] of [[660, 0], [880, 0.18]]) {
+      const o = c.createOscillator(), g = c.createGain(); o.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, t + delay); g.gain.exponentialRampToValueAtTime(0.15, t + delay + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + delay + 0.35);
+      o.connect(g); g.connect(c.destination); o.start(t + delay); o.stop(t + delay + 0.4);
+    }
+  } catch (e) {}
+}
+function noticeNew() {
+  const open = state.items.filter(i => i.askedBy !== "you" && i.status === "open");
+  if (alerts.known) {
+    const fresh = open.filter(i => !alerts.known.has(i.id));
+    if (fresh.length && alerts.on && (document.hidden || !document.hasFocus())) {
+      chime();
+      try { if (window.Notification && Notification.permission === "granted") new Notification(boardTitle() + " needs you", { body: fresh[0].title || "" }); } catch (e) {}
+    }
+  }
+  alerts.known = new Set(open.map(i => i.id));
+}
+function showAlerts() { document.getElementById("alerts").textContent = "Alerts: " + (alerts.on ? "on" : "off"); }
+showAlerts();
+document.getElementById("alerts").addEventListener("click", () => {
+  alerts.on = !alerts.on; try { localStorage.setItem("board-alerts", alerts.on ? "1" : "0"); } catch (e) {}
+  if (alerts.on) {
+    armSound(); chime();
+    try { if (window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {}); } catch (e) {}
+  }
+  showAlerts();
+});
+document.addEventListener("click", () => { if (alerts.on) armSound(); });
+
+const newForm = document.getElementById("newForm");
+document.getElementById("newStream").addEventListener("click", () => { newForm.hidden = !newForm.hidden; if (!newForm.hidden) document.getElementById("nsTitle").focus(); });
+document.getElementById("nsCancel").addEventListener("click", () => { newForm.hidden = true; });
+newForm.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const title = document.getElementById("nsTitle").value.trim(), text = document.getElementById("nsText").value.trim();
+  if (!title || !text || !state.db) return;
+  const btn = document.getElementById("nsSend"); btn.disabled = true;
+  try {
+    const at = new Date().toISOString();
+    const ref = await state.db.collection("streams").add({ title, state: "idle", createdBy: "you", order: 0.1, summary: "Opened by you. Waiting for Claude to pick it up.", updated: at.slice(5, 16).replace("T", " "), updatedAt: "" });
+    await state.db.collection("items").add({ stream: ref.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: at });
+    logTalk(ref.id, "", "note", text); tellSoon();
+    expanded[ref.id] = true; tabs[ref.id] = "updates"; state.told = "";
+    document.getElementById("nsTitle").value = ""; document.getElementById("nsText").value = ""; newForm.hidden = true;
+  } catch (e) { fail(e); }
+  btn.disabled = false;
+});
+
+document.getElementById("collapseAll").addEventListener("click", () => { for (const s of state.streams) expanded[s.id] = false; render(); });
+document.getElementById("expandAll").addEventListener("click", () => { for (const s of state.streams) if (!s.archived) expanded[s.id] = true; render(); });
+
+function start() {
+  const timer = setTimeout(() => { if (state.loaded < 6) { state.error = "The board's store did not answer. Reload the page, or sign in to claude.ai."; render(); } }, 10000);
+  const seen = new Set();
+  const watch = (name) => state.db.collection(name).onSnapshot(snap => {
+    state[name] = snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
+    if (name === "items") noticeNew();
+    if (name === "meta") tick();
+    if (!seen.has(name)) { seen.add(name); state.loaded++; }
+    if (state.loaded >= 6) { clearTimeout(timer); if (state.error.startsWith("The board")) state.error = ""; }
+    render();
+  }, e => { state.error = "The board's store reported: " + (e && e.message || e && e.code || "an error"); render(); });
+  watch("streams"); watch("items"); watch("log"); watch("talk"); watch("reads"); watch("meta");
+}
+(async () => {
+  const use = window.claude && window.claude.use;
+  state.db = use ? await window.claude.use("db") : null;
+  if (!state.db) { state.error = "This view cannot reach the board's store. Open it signed in on claude.ai."; state.loaded = 6; render(); return; }
+  start();
+  state.comments = await window.claude.use("comments");
+  await refreshTell(); render();
+  setInterval(async () => { const before = state.canTell; await refreshTell(); if (before !== state.canTell) renderBar(); }, 60000);
+})();
+</script>

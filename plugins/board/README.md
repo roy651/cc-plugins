@@ -22,7 +22,8 @@ stream to it. You answer on it, per item.
 - **"Tell Claude to read the board"**: wakes the session to read your replies. The page also tries this by itself
   after you send something.
 - **Alerts**: a chime when a new item needs you while the tab is not in front.
-- **An archive** for finished streams, and a log.
+- **An archive** for finished streams, and **a log**: every card's transcript in one timeline, one short line each,
+  folded until you open it, and off in the cog if you do not use it.
 - **A settings menu** (the cog in the header): ask Claude for a snapshot, a new title or new countdowns, and pick a
   light, dark or system theme for your own view.
 - **Colour palettes**: Slate, Paper, Ocean or Contrast, each with a light and a dark set, chosen in the cog per viewer.

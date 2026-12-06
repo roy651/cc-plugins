@@ -30,7 +30,7 @@ It needs the `Artifact` tool with the `db` and `comments` capabilities, and the 
 6. Give the person the link. Say that it is private to them and that you could not see it rendered.
 
 To give an existing board a newer version of the page, ask the person first, read the board with the `Artifact`
-tool, then publish the new copy with `url` set to the board's link. The data stays as it is.
+tool, then publish the new copy with `url` set to the board's link, and add a `log` line. The data stays as it is.
 
 ## Resume a board
 
@@ -198,10 +198,15 @@ change.
 | `streams` | one per work stream, a short stable id | `no` (the card number, see "Card numbers"), `order`, `title`, `state`, `summary`, `news`, `running`, `blocked`, `next`, `blocks`, `updated`, `updatedAt`, `archived`, and optional `readAt` (marks the card read up to that time) and `owner` (the name of the session that owns the card) |
 | `items` | one per thing that needs the person | `order`, `stream`, `kind`, `title`, `blocks`, `options`, `recommend`, `status`, `askedBy`, `answer`, `seenAt`, `updated` (short time text beside the title). The page writes `choice`, `reply`, `repliedAt` |
 | `talk` | one per line of a stream's transcript | `stream`, `item`, `who` (`you` or `claude`), `kind`, `text`, `at` |
-| `log` | one per milestone | `at`, `text` |
+| `log` | one per event that belongs to no card: the title or the countdowns changed, the page republished, a snapshot restored, a card number repaired | `at`, `text` |
 | `reads` | one per stream, written by the page only | `at`: when the person last pressed "Mark read" |
 | `pins` | one per pin, written by the page only | `stream`, `text`, `from` (`block`, `talk` or `selection`), `block` (the block's index in the card's or the item's blocks), `item` (when the block is an item's), `talk` (the transcript line's id), `at`, and `by` (the id of who pinned, when the page could read it) |
 
+- Every `at`, in every collection, is an ISO time in UTC, for example `2026-12-06T17:33:00Z`. The page puts a line
+  whose `at` it cannot read under "No time" at the end of the log.
+- The log at the bottom of the page is a timeline the page builds from every card's transcript (`talk`) and the
+  `log` lines, newest first, one short line each. The session keeps it current by writing `talk` lines as it
+  already must, and writes nothing else for it. Never write a `log` line for something that happens on a card.
 - `state`: `running`, `you` (the person's move), `blocked`, `done`, `parked`, `idle`.
 - `kind` of an item: `decision` (with `options` and `recommend`), `action` (something the person does, often with a
   command in a code block), `question`.

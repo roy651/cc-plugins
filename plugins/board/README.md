@@ -10,8 +10,10 @@ stream to it. You answer on it, per item.
 
 - **One card per work stream**, with a status, a stable title and a one-line tagline that says what is new, what
   blocks, or whose move it is. Cards that need you come first, cards with news second.
-- **Three sides per card**: updates and findings (with "New since you last read", what is running, what is next),
-  the items that need you, and the raw transcript of that stream.
+- **Four sides per card**: updates and findings (with "New since you last read", what is running, what is next),
+  the items that need you, the raw transcript of that stream (its last five lines, with "Show all"), and your pins.
+- **Pins**: pin a block, a transcript line or any text you select on a card, and find it again from the Pins side.
+- **Links and paths**: web addresses open in a new tab, and file paths show as chips with a "Copy path" button.
 - **Items that need you**: a decision with its options and Claude's recommendation, or an action with the exact
   command and a Copy button. Every item has a reply box and a Send button.
 - **A free text box on every card**, and a "New work stream" form to open a stream from the page.
@@ -52,6 +54,8 @@ Then run `/reload-plugins` in an open session, or start a new one.
 - `/board title <name>` changes the board's title. A new board takes the project folder's name.
 - `/board snapshot` writes `.claude/board/open.md`, `.claude/board/archived.md` and a full
   `.claude/board/snapshot.json`. The snapshot is a copy for reading. The board stays the source of truth.
+- `/board restore <path to snapshot.json>` loads a snapshot into a new, empty board. It refuses a board that already
+  has cards or items.
 
 The board's address is kept in `.claude/board.json` in the project folder, so a later session finds the same
 board. In a new session, `/board` reads the whole board, says what waits for you and starts watching it. If replies
@@ -63,7 +67,7 @@ from the page cannot wake the new session yet, Claude asks you to paste the boar
 |---|---|
 | `skills/board/SKILL.md` | The protocol Claude follows: the data model, how to write a card, how to read replies |
 | `skills/board/board.html` | The page: a generic renderer, published as it is |
-| `skills/board/snapshot.py` | Builds the snapshot files from the board's documents |
+| `skills/board/snapshot.py` | Builds the snapshot files from the board's documents, and plans a restore from one |
 | `commands/board.md` | The `/board` command |
 
 ## Limits

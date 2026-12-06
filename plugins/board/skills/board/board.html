@@ -129,6 +129,25 @@ details.fold > .stack { margin-top: 10px; }
 .talk .said .who b { text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; color: var(--fg); }
 .log { font-family: var(--mono); font-size: 12.5px; display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; }
 .log time { color: var(--muted); white-space: nowrap; }
+/* A card's row of action buttons stays in view at the bottom edge while the rest of a long card is scrolled. */
+.actions { position: sticky; bottom: 0; z-index: 2; background: var(--bg); padding-block: 6px max(6px, env(safe-area-inset-bottom, 0px)); }
+.linkbtn { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; font-size: 13px; align-self: flex-start; }
+.linkbtn:hover { border-color: transparent; }
+a { color: var(--accent); overflow-wrap: anywhere; }
+.pathchip { display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%; padding: 0 2px 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
+.pathchip code { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.pathchip button { font-size: 11px; padding: 0 6px; border: 0; background: none; color: var(--muted); }
+.pathchip button:hover { color: var(--fg); }
+.pinrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: start; border-radius: 4px; }
+.pinbtn { display: inline-flex; border: 0; background: none; padding: 2px 4px; color: var(--muted); opacity: 0.45; }
+.pinbtn svg { width: 14px; height: 14px; }
+.pinrow:hover > .pinbtn, .pinbtn:focus-visible, .pinbtn[aria-pressed="true"] { opacity: 1; }
+.pinbtn[aria-pressed="true"] { color: var(--accent); }
+.pinsel { position: fixed; z-index: 20; right: max(16px, env(safe-area-inset-right, 0px)); bottom: max(16px, env(safe-area-inset-bottom, 0px)); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15); }
+.pin { border-left: 3px solid var(--accent); padding: 2px 0 2px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pin .txt { white-space: pre-wrap; max-width: 72ch; }
+@keyframes flash { from { background: var(--accent-soft); } to { background: transparent; } }
+.flash { animation: flash 1.8s ease-out; }
 @media (max-width: 520px) { .menu { left: 0; width: auto; } .kv { grid-template-columns: 1fr; } .stream-head { grid-template-columns: auto 1fr; } .badges { grid-column: 1 / -1; justify-content: flex-start; } }
 </style>
 
@@ -176,16 +195,22 @@ details.fold > .stack { margin-top: 10px; }
     <div class="log" id="log"></div>
   </section>
 </div>
+<button class="primary pinsel" id="pinSel" hidden>Pin selection</button>
+<template id="pinIcon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></template>
 
 <script>
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = String(text); return e; };
-const state = { db: null, comments: null, canTell: "off", streams: [], items: [], log: [], talk: [], reads: [], meta: [], loaded: 0, error: "", told: "" };
+const COLLECTIONS = ["streams", "items", "log", "talk", "reads", "meta", "pins"];
+const state = { db: null, comments: null, canTell: "off", canWrite: true, viewerId: null, streams: [], items: [], log: [], talk: [], reads: [], meta: [], pins: [], loaded: 0, error: "", told: "" };
 const drafts = {};          // key -> { reply, choice }
 const editing = new Set();  // sent items the operator reopened
-const tabs = {};            // stream id -> "updates" | "needs"
+const tabs = {};            // stream id -> "updates" | "needs" | "talk" | "pins"
 const expanded = {};        // stream id -> true | false, the operator's explicit choice
 const openFolds = new Set();
+const talkAll = new Set();  // streams whose whole transcript is shown, not only the last five lines
 let flipId = "";
+// A card just marked read keeps its place until the operator clicks outside it or opens another card.
+let heldRead = null;        // { id, rank }
 
 function pad(n) { return String(n).padStart(2, "0"); }
 function untilUtc(hour) {
@@ -213,30 +238,147 @@ function copyButton(text) {
   });
   return b;
 }
-function renderBlocks(blocks) {
-  const box = el("div", "blocks");
-  for (const b of Array.isArray(blocks) ? blocks : []) {
-    if (!b || typeof b !== "object") continue;
-    if (b.t === "p") box.append(el("p", null, b.v));
-    else if (b.t === "h") box.append(el("h4", null, b.v));
-    else if (b.t === "list") { const ul = el("ul"); for (const x of b.v || []) ul.append(el("li", null, x)); box.append(ul); }
-    else if (b.t === "code" || b.t === "note") {
-      const c = el("div", "codebox" + (b.t === "note" ? " note" : "") + (b.label ? " tagged" : ""));
-      if (b.label) c.append(el("span", "tag", b.label));
-      c.append(el("pre", null, b.v), copyButton(String(b.v))); box.append(c);
-    } else if (b.t === "table") {
-      // A table may also come as v: [[header cells], [row cells], ...] with no head or rows.
-      const fromV = !b.head && !b.rows && Array.isArray(b.v);
-      const headCells = fromV ? b.v[0] : b.head, rows = fromV ? b.v.slice(1) : b.rows;
-      const w = el("div", "tablebox"); const t = el("table");
-      if (headCells) { const tr = el("tr"); for (const h of headCells) tr.append(el("th", null, h)); t.append(tr); }
-      for (const r of rows || []) { const tr = el("tr"); for (const x of r) tr.append(el("td", null, x)); t.append(tr); }
-      w.append(t); box.append(w);
-    }
+// Web links and file paths inside plain text. Built from text nodes and DOM calls only, never from markup.
+const FILE_EXT = "md|py|html|jsonl|json|txt|sh|toml|yaml|yml|log|js|mjs|ts|tsx|jsx|css|scss|csv|tsv|sql|ini|cfg|conf|xml|ipynb|patch|diff";
+// The text is cut into words. A word is a web link when it starts with http:// or https:// in any letter case.
+const WORD = /https?:\/\/[^\s<>"'`]+|[^\s<>"'`()[\]{},;]+/gi;
+const PATH_START = new RegExp("^(?:~|\\.{1,2})?\\/?(?:[\\w.@+-]+\\/)*[\\w@+-][\\w.@+-]*\\.(?:" + FILE_EXT + ")(?![\\w/-])", "i");
+// A word starts with a file path when it ends in a listed extension and either starts with "/", "./", "../" or "~",
+// or holds a "/" and its first part has no dot (so github.com/a/b.md stays text), or has no "/" and its name holds
+// an underscore, a dash or a digit (so vm_update_daily.sh is a path and Node.js is not).
+function pathAtStart(word) {
+  const m = PATH_START.exec(word); if (!m) return "";
+  const path = m[0];
+  if (/^[~./]/.test(path)) return path;
+  if (path.includes("/")) return path.split("/")[0].includes(".") ? "" : path;
+  return /[_\d-]/.test(path.slice(0, path.lastIndexOf("."))) ? path : "";
+}
+function trimUrl(url) {
+  // Leave out punctuation that ends the sentence, and a closing bracket that has no opening one in the link.
+  while (url) {
+    const last = url[url.length - 1];
+    const unmatched = (last === ")" && url.split("(").length < url.split(")").length) || (last === "]" && url.split("[").length < url.split("]").length);
+    if (".,;:!?'\"".includes(last) || unmatched) url = url.slice(0, -1); else break;
   }
+  return url;
+}
+function webLink(text) {
+  let url = null;
+  try { url = new URL(text); } catch (e) {}
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return document.createTextNode(text);
+  const a = el("a", null, text); a.href = url.href; a.target = "_blank"; a.rel = "noopener noreferrer";
+  return a;
+}
+// The page cannot open a file on the operator's disk, so a path is shown as a chip that copies it.
+function pathChip(path) {
+  const chip = el("span", "pathchip"); const code = el("code", null, path); const b = el("button", null, "Copy path");
+  b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(path); b.textContent = "Copied"; }
+    catch (e) { const r = document.createRange(); r.selectNodeContents(code); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent = "Selected"; }
+    setTimeout(() => { b.textContent = "Copy path"; }, 1500);
+  });
+  chip.append(code, b); return chip;
+}
+function richText(text, withChips) {
+  const s = text == null ? "" : String(text); const frag = document.createDocumentFragment(); let last = 0;
+  for (const m of s.matchAll(WORD)) {
+    const isUrl = /^https?:\/\//i.test(m[0]);
+    const token = isUrl ? trimUrl(m[0]) : withChips ? pathAtStart(m[0]) : "";
+    if (!token) continue;
+    frag.append(s.slice(last, m.index), isUrl ? webLink(token) : pathChip(token));
+    last = m.index + token.length;
+  }
+  frag.append(s.slice(last)); return frag;
+}
+function rich(tag, cls, text) { const e = el(tag, cls); e.append(richText(text, true)); return e; }
+
+// A table may come as head and rows, or as v: [[header cells], [row cells], ...] with no head or rows.
+function tableParts(b) { const fromV = !b.head && !b.rows && Array.isArray(b.v); return { head: fromV ? b.v[0] : b.head, rows: (fromV ? b.v.slice(1) : b.rows) || [] }; }
+// The plain text of a block, kept in a pin and compared to tell whether the block changed since.
+function blockText(b) {
+  if (b.t === "list") return (b.v || []).map(x => "- " + x).join("\n");
+  if (b.t === "table") { const { head, rows } = tableParts(b); return (head ? [head] : []).concat(rows).map(r => r.join(" | ")).join("\n"); }
+  return b.v == null ? "" : String(b.v);
+}
+// A pin keeps at most this many characters of what it pins.
+const PIN_MAX = 2000;
+function pinText(text) { return String(text == null ? "" : text).slice(0, PIN_MAX); }
+// Text with every space and line break taken out, to find a selected piece inside the text it was selected from.
+function squash(text) { return String(text).replace(/\s+/g, ""); }
+function blockWords(b) {
+  if (b.t === "list") return (b.v || []).join(" ");
+  if (b.t === "table") { const { head, rows } = tableParts(b); return (head ? [head] : []).concat(rows).map(r => r.join(" ")).join(" "); }
+  return blockText(b);
+}
+// owner: { stream, item } when the blocks belong to a card or an item, so each block gets a pin control.
+function renderBlocks(blocks, owner) {
+  const box = el("div", "blocks");
+  (Array.isArray(blocks) ? blocks : []).forEach((b, index) => {
+    if (!b || typeof b !== "object") return;
+    let node = null;
+    if (b.t === "p") node = rich("p", null, b.v);
+    else if (b.t === "h") node = rich("h4", null, b.v);
+    else if (b.t === "list") { node = el("ul"); for (const x of b.v || []) node.append(rich("li", null, x)); }
+    else if (b.t === "code" || b.t === "note") {
+      node = el("div", "codebox" + (b.t === "note" ? " note" : "") + (b.label ? " tagged" : ""));
+      if (b.label) node.append(el("span", "tag", b.label));
+      const pre = el("pre"); pre.append(richText(b.v, false));
+      node.append(pre, copyButton(String(b.v)));
+    } else if (b.t === "table") {
+      const { head, rows } = tableParts(b);
+      node = el("div", "tablebox"); const t = el("table");
+      if (head) { const tr = el("tr"); for (const h of head) tr.append(rich("th", null, h)); t.append(tr); }
+      for (const r of rows) { const tr = el("tr"); for (const x of r) tr.append(rich("td", null, x)); t.append(tr); }
+      node.append(t);
+    }
+    if (!node) return;
+    if (!owner) { box.append(node); return; }
+    const source = owner.item ? { from: "block", item: owner.item, block: index } : { from: "block", block: index };
+    box.append(pinnable(node, owner.stream, source, blockText(b)));
+  });
   return box;
 }
-function said(who, text, cls) { const d = el("div", "said" + (cls ? " " + cls : "")); d.append(el("div", "who", who), el("div", "txt", text)); return d; }
+
+// Pins. A pin keeps a piece of a card: its text, the card, where it came from and when. Collection `pins`.
+function sourceKey(src) {
+  if (src.talk) return "t" + src.talk;
+  if (typeof src.block === "number") return (src.item ? "i" + src.item + "-" : "") + "b" + src.block;
+  if (src.item) return "i" + src.item;
+  return "";
+}
+function pinIcon() { return document.getElementById("pinIcon").content.firstElementChild.cloneNode(true); }
+// A refused pin write turns the pin controls off for the rest of this visit. The message goes after a few seconds.
+function pinFail(e) {
+  const message = "Could not save the pin: " + (e && e.message || "unknown error") + ". Pins are read-only for the rest of this visit.";
+  state.canWrite = false; state.error = message; render();
+  setTimeout(() => { if (state.error === message) { state.error = ""; render(); } }, 4000);
+}
+async function addPin(fields, button) {
+  if (button) button.disabled = true;
+  // `by`: who pinned, when the page can tell. Not shown yet.
+  const pin = Object.assign({}, fields, { text: pinText(fields.text), at: new Date().toISOString() }, state.viewerId ? { by: state.viewerId } : {});
+  try { await state.db.collection("pins").add(pin); } catch (e) { pinFail(e); }
+}
+async function unpin(pin, button) {
+  if (button) button.disabled = true;
+  try { await state.db.doc("pins/" + pin.id).delete(); } catch (e) { pinFail(e); }
+}
+// Wraps a block or a transcript line with its pin control. The id lets "Go to source" find it again.
+function pinnable(node, stream, source, text) {
+  const wrap = el("div", "pinrow"); wrap.id = "src-" + stream + "-" + sourceKey(source);
+  wrap.dataset.source = JSON.stringify(Object.assign({ stream }, source));
+  wrap.append(node);
+  if (state.canWrite) {
+    // Blocks are rewritten on every update, so a block counts as pinned only while its text is the pinned text.
+    const pinned = state.pins.find(p => p.stream === stream && p.from !== "selection" && sourceKey(p) === sourceKey(source) && p.text === pinText(text));
+    const b = el("button", "pinbtn"); b.append(pinIcon());
+    b.setAttribute("aria-label", pinned ? "Unpin" : "Pin this"); b.title = pinned ? "Unpin" : "Pin this"; b.setAttribute("aria-pressed", String(!!pinned));
+    b.addEventListener("click", () => { if (pinned) unpin(pinned, b); else addPin(Object.assign({ stream, text }, source), b); });
+    wrap.append(b);
+  }
+  return wrap;
+}
+function said(who, text, cls) { const d = el("div", "said" + (cls ? " " + cls : "")); d.append(el("div", "who", who), rich("div", "txt", text)); return d; }
 function logTalk(stream, item, kind, text) {
   if (!text || !stream) return;
   state.db.collection("talk").add({ stream, item: item || "", who: "you", kind, text, at: new Date().toISOString() }).catch(() => {});
@@ -257,11 +399,12 @@ function renderItem(item) {
   const sent = item.status === "answered" && !editing.has(item.id);
   const closed = item.status === "closed";
   const card = el("div", "item" + (sent ? " sent" : "") + (closed ? " closed" : ""));
+  card.id = "src-" + item.stream + "-i" + item.id;
   const head = el("div", "item-head");
-  head.append(el("span", "chip", item.kind || "decision"), el("span", "item-title", item.title || ""));
+  head.append(el("span", "chip", item.kind || "decision"), rich("span", "item-title", item.title || ""));
   if (item.updated) head.append(el("span", "stream-meta", item.updated));
   card.append(head);
-  if (item.blocks && !closed) card.append(renderBlocks(item.blocks));
+  if (item.blocks && !closed) card.append(renderBlocks(item.blocks, { stream: item.stream, item: item.id }));
   if (sent || closed) {
     const mine = [item.choice, item.reply].filter(Boolean).join("\n");
     if (mine) card.append(said("You", mine));
@@ -289,7 +432,7 @@ function renderItem(item) {
   ta.setAttribute("aria-label", "Reply to: " + (item.title || ""));
   ta.addEventListener("input", () => { d.reply = ta.value; });
   card.append(ta);
-  const row = el("div", "row");
+  const row = el("div", "row actions");
   const s = el("button", "primary", "Send"); s.addEventListener("click", () => { if (d.choice || d.reply.trim()) sendItem(item, { choice: d.choice, reply: d.reply }, s); });
   row.append(s);
   if (item.kind === "action") { const done = el("button", null, "Mark done"); done.addEventListener("click", () => sendItem(item, { choice: "done", reply: d.reply }, done)); row.append(done); }
@@ -313,24 +456,25 @@ function facts(s) {
   const unread = !!s.updatedAt && String(s.updatedAt) > readAt;
   return { mine, asked, open, sent, unread, readAt, rank: open.length ? 0 : unread ? 1 : 2 };
 }
+function rankOf(s) { return heldRead && heldRead.id === s.id ? heldRead.rank : facts(s).rank; }
 
 function updatesFace(s, f) {
   const face = el("div", "face");
   if (f.unread) {
     const row = el("div", "row");
     const b = el("button", "primary", "Mark read");
-    b.addEventListener("click", async () => { b.disabled = true; try { await state.db.doc("reads/" + s.id).set({ at: [new Date().toISOString(), String(s.updatedAt || "")].sort().pop() }); } catch (e) { fail(e); } });
+    b.addEventListener("click", async () => { b.disabled = true; heldRead = { id: s.id, rank: f.rank }; try { await state.db.doc("reads/" + s.id).set({ at: [new Date().toISOString(), String(s.updatedAt || "")].sort().pop() }); } catch (e) { fail(e); } });
     row.append(b, el("span", "wait", "Marks everything below as read.")); 
     const fresh = state.talk.filter(t => t.stream === s.id && t.who === "claude" && String(t.at || "") > f.readAt).sort((a, b) => String(a.at).localeCompare(String(b.at)));
     const box = el("div", "newbox"); box.append(el("div", "sub", "New since you last read"));
-    if (fresh.length) { const ul = el("ul"); for (const t of fresh) { const li = el("li"); li.append(el("time", null, String(t.at).slice(11, 16) + " UTC"), document.createTextNode(" " + (t.text || ""))); ul.append(li); } box.append(ul); }
+    if (fresh.length) { const ul = el("ul"); for (const t of fresh) { const li = el("li"); li.append(el("time", null, String(t.at).slice(11, 16) + " UTC"), richText(" " + (t.text || ""), true)); ul.append(li); } box.append(ul); }
     else if (s.news) box.append(el("p", null, s.news));
     box.append(row); face.append(box);
   }
   const kv = el("dl", "kv");
   for (const [k, v] of [["Running", s.running], ["Blocked on", s.blocked], ["Next", s.next]]) if (v) kv.append(el("dt", null, k), el("dd", null, v));
   if (kv.children.length) face.append(kv);
-  if (Array.isArray(s.blocks) && s.blocks.length) face.append(renderBlocks(s.blocks));
+  if (Array.isArray(s.blocks) && s.blocks.length) face.append(renderBlocks(s.blocks, { stream: s.id }));
   const yours = f.mine.filter(i => i.askedBy === "you").sort((a, b) => (a.order || 0) - (b.order || 0));
   if (yours.length) {
     face.append(el("div", "sub", "Your notes on this stream"));
@@ -345,7 +489,7 @@ function updatesFace(s, f) {
     try { await state.db.collection("items").add({ stream: s.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: new Date().toISOString() }); delete drafts[dk]; state.told = ""; logTalk(s.id, "", "note", text); tellSoon(); }
     catch (e) { fail(e); }
   });
-  const row = el("div", "row"); row.append(b);
+  const row = el("div", "row actions"); row.append(b);
   if (s.archived || s.state === "done") {
     const a = el("button", null, s.archived ? "Bring back to the board" : "Move to archive");
     a.addEventListener("click", async () => { a.disabled = true; try { await state.db.doc("streams/" + s.id).update({ archived: !s.archived }); } catch (e) { fail(e); } });
@@ -359,17 +503,66 @@ function talkFace(s) {
   const face = el("div", "face");
   const lines = state.talk.filter(t => t.stream === s.id).sort((a, b) => String(a.at).localeCompare(String(b.at)));
   if (!lines.length) { face.append(el("div", "empty", "Nothing said on this stream yet.")); return face; }
+  // A long transcript shows its last five lines, with a link to show the rest.
+  const all = talkAll.has(s.id);
+  if (lines.length > 5) {
+    const more = el("button", "linkbtn", all ? "Show less" : "Show all " + lines.length + " lines");
+    more.addEventListener("click", () => { if (all) talkAll.delete(s.id); else talkAll.add(s.id); render(); });
+    face.append(more);
+  }
   const box = el("div", "talk");
   const kinds = { ask: "asked", answer: "answered", update: "update", reply: "reply", click: "pressed", note: "note", chat: "in the chat" };
-  for (const t of lines) {
+  for (const t of all ? lines : lines.slice(-5)) {
     const item = t.item ? state.items.find(i => i.id === t.item) : null;
     const d = el("div", "said" + (t.who === "claude" ? " claude" : ""));
     const who = el("div", "who"); who.append(el("b", null, t.who === "claude" ? "Claude" : "You"));
     const when = String(t.at || "").slice(5, 16).replace("T", " ");
     who.append(document.createTextNode(" · " + when + " UTC · " + (kinds[t.kind] || t.kind || "") + (item && t.who !== "claude" ? " on: " + (item.title || "") : "")));
-    d.append(who, el("div", "txt", t.text || "")); box.append(d);
+    d.append(who, rich("div", "txt", t.text || "")); box.append(pinnable(d, s.id, { from: "talk", talk: t.id }, t.text || ""));
   }
   face.append(box); return face;
+}
+
+function pinPlace(p) {
+  const item = p.item ? state.items.find(i => i.id === p.item) : null;
+  const where = p.talk ? "the transcript" : p.item ? "the item: " + (item && item.title || p.item) : typeof p.block === "number" ? "Updates, block " + (p.block + 1) : "the card";
+  return p.from === "selection" ? "a selection in " + where : where;
+}
+// True while the pinned text is still where the pin says it came from. Blocks are rewritten, transcript lines are not.
+function pinSourceHolds(s, p) {
+  const holds = (full, words) => p.from === "selection" ? squash(words).includes(squash(p.text)) : pinText(full) === p.text;
+  if (p.talk) { const t = state.talk.find(x => x.id === p.talk); return !!t && (p.from === "selection" || pinText(t.text || "") === p.text); }
+  let blocks = s.blocks;
+  if (p.item) { const item = state.items.find(i => i.id === p.item); if (!item) return false; blocks = item.blocks; }
+  if (typeof p.block !== "number") return true;
+  const b = Array.isArray(blocks) ? blocks[p.block] : null;
+  return !!b && typeof b === "object" && holds(blockText(b), blockWords(b));
+}
+function goToSource(s, p) {
+  tabs[s.id] = p.talk ? "talk" : p.item ? "needs" : "updates";
+  if (p.talk) talkAll.add(s.id);
+  if (p.item) openFolds.add("closed-" + s.id);
+  flipId = s.id; render();
+  // A settled item does not show its blocks, so fall back to the item, then to the card.
+  const key = sourceKey(p);
+  const target = (key && document.getElementById("src-" + s.id + "-" + key)) || (p.item && document.getElementById("src-" + s.id + "-i" + p.item)) || document.getElementById("head-" + s.id);
+  target.classList.add("flash"); target.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+function pinsFace(s) {
+  const face = el("div", "face");
+  const mine = state.pins.filter(p => p.stream === s.id).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  if (!mine.length) face.append(el("div", "empty", state.canWrite ? "No pins yet. Use the pin beside a block or a transcript line, or select text in the card and press Pin selection." : "No pins on this card."));
+  for (const p of mine) {
+    const holds = pinSourceHolds(s, p);
+    const box = el("div", "pin"); box.append(rich("div", "txt", p.text || ""));
+    box.append(el("div", "wait", "Pinned " + String(p.at || "").slice(5, 16).replace("T", " ") + " UTC, from " + pinPlace(p) + (holds ? "" : ". The source has changed since.")));
+    const row = el("div", "row");
+    if (holds) { const go = el("button", "small", "Go to source"); go.addEventListener("click", () => goToSource(s, p)); row.append(go); }
+    if (state.canWrite) { const un = el("button", "small", "Unpin"); un.addEventListener("click", () => unpin(p, un)); row.append(un); }
+    if (row.children.length) box.append(row);
+    face.append(box);
+  }
+  return face;
 }
 
 function needsFace(s, f) {
@@ -386,12 +579,14 @@ function needsFace(s, f) {
 
 function renderStream(s) {
   const f = facts(s);
-  const card = el("div", "stream" + (f.open.length ? " need" : f.unread ? " unread" : ""));
-  const isOpen = s.id in expanded ? expanded[s.id] : (f.rank < 2 && !s.archived);
+  const card = el("div", "stream" + (f.open.length ? " need" : f.unread ? " unread" : "")); card.dataset.stream = s.id;
+  const isOpen = s.id in expanded ? expanded[s.id] : (rankOf(s) < 2 && !s.archived);
   const head = el("button", "stream-head"); head.id = "head-" + s.id; head.setAttribute("aria-expanded", String(isOpen));
   const st = String(s.state || "idle");
   head.append(el("span", "pill " + st, st === "you" ? "your move" : st), el("span", "stream-title", s.title || s.id));
   const badges = el("span", "badges");
+  // The session that owns this card, when several sessions share the board.
+  if (s.owner) badges.append(el("span", "chip owner", s.owner));
   if (f.open.length) badges.append(el("span", "pill needs", f.open.length + " need" + (f.open.length === 1 ? "s" : "") + " you"));
   if (f.sent.length) badges.append(el("span", "pill sentp", f.sent.length + " sent"));
   if (f.unread) badges.append(el("span", "pill new", "new"));
@@ -413,10 +608,10 @@ function renderStream(s) {
     t.addEventListener("click", () => { if (tab !== key) { tabs[s.id] = key; flipId = s.id; render(); } });
     return t;
   };
-  bar.append(mk("updates", "Updates and findings", f.unread ? "•" : "", false), mk("needs", "Needs you", f.open.length || "", f.open.length > 0), mk("talk", "Transcript", state.talk.filter(t => t.stream === s.id).length || "", false));
+  bar.append(mk("updates", "Updates and findings", f.unread ? "•" : "", false), mk("needs", "Needs you", f.open.length || "", f.open.length > 0), mk("talk", "Transcript", state.talk.filter(t => t.stream === s.id).length || "", false), mk("pins", "Pins", state.pins.filter(p => p.stream === s.id).length || "", false));
   card.append(bar);
   const scene = el("div", "scene");
-  const face = tab === "needs" ? needsFace(s, f) : tab === "talk" ? talkFace(s) : updatesFace(s, f);
+  const face = tab === "needs" ? needsFace(s, f) : tab === "talk" ? talkFace(s) : tab === "pins" ? pinsFace(s) : updatesFace(s, f);
   if (flipId === s.id) { face.classList.add("flip"); flipId = ""; }
   scene.append(face); card.append(scene);
   return card;
@@ -447,9 +642,9 @@ function render() {
   const y = window.scrollY;
   const err = document.getElementById("err"); err.hidden = !state.error; err.textContent = state.error;
   const sb = document.getElementById("streams");
-  if (state.loaded < 6 && !state.error) sb.replaceChildren(el("div", "empty", "Loading the board…"));
+  if (state.loaded < COLLECTIONS.length && !state.error) sb.replaceChildren(el("div", "empty", "Loading the board…"));
   else {
-    const sorted = state.streams.slice().sort((a, b) => facts(a).rank - facts(b).rank || (a.order || 0) - (b.order || 0));
+    const sorted = state.streams.slice().sort((a, b) => rankOf(a) - rankOf(b) || (a.order || 0) - (b.order || 0));
     const live = sorted.filter(x => !x.archived), old = sorted.filter(x => x.archived);
     sb.replaceChildren(...live.map(renderStream));
     document.getElementById("archiveSec").hidden = !old.length;
@@ -618,24 +813,67 @@ newForm.addEventListener("submit", async (ev) => {
 document.getElementById("collapseAll").addEventListener("click", () => { for (const s of state.streams) expanded[s.id] = false; render(); });
 document.getElementById("expandAll").addEventListener("click", () => { for (const s of state.streams) if (!s.archived) expanded[s.id] = true; render(); });
 
+// A card held in place after "Mark read" takes its place in the order once the operator clicks outside it,
+// which includes opening another card.
+document.addEventListener("click", (ev) => {
+  if (!heldRead) return;
+  const card = ev.target.closest && ev.target.closest(".stream");
+  if (card && card.dataset.stream === heldRead.id) return;
+  heldRead = null; render();
+});
+
+// "Pin selection" shows while text inside one card is selected, for a viewer who can write.
+const pinSel = document.getElementById("pinSel");
+let pendingSel = null;
+function elementOf(node) { return node && (node.nodeType === 1 ? node : node.parentElement); }
+function selectionPin() {
+  const sel = window.getSelection ? window.getSelection() : null;
+  if (!state.db || !state.canWrite || !sel || sel.isCollapsed || !sel.rangeCount) return null;
+  const active = document.activeElement;
+  if (active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT")) return null;
+  const text = sel.toString().trim(); if (!text) return null;
+  const from = elementOf(sel.anchorNode), to = elementOf(sel.focusNode);
+  const card = from && from.closest(".stream");
+  if (!card || !to || to.closest(".stream") !== card) return null;
+  // The selection's source is the block or transcript line around it, else the card itself.
+  const around = elementOf(sel.getRangeAt(0).commonAncestorContainer).closest("[data-source]");
+  const source = around && card.contains(around) ? JSON.parse(around.dataset.source) : { stream: card.dataset.stream };
+  return Object.assign(source, { from: "selection", text: text.slice(0, 2000) });
+}
+document.addEventListener("selectionchange", () => { pendingSel = selectionPin(); pinSel.hidden = !pendingSel; });
+pinSel.addEventListener("mousedown", (ev) => ev.preventDefault());  // keep the selection while the button is pressed
+pinSel.addEventListener("click", () => {
+  if (!pendingSel) return;
+  const fields = pendingSel; pendingSel = null; pinSel.hidden = true;
+  try { window.getSelection().removeAllRanges(); } catch (e) {}
+  addPin(fields, null);
+});
+
 function start() {
-  const timer = setTimeout(() => { if (state.loaded < 6) { state.error = "The board's store did not answer. Reload the page, or sign in to claude.ai."; render(); } }, 10000);
+  const timer = setTimeout(() => { if (state.loaded < COLLECTIONS.length) { state.error = "The board's store did not answer. Reload the page, or sign in to claude.ai."; render(); } }, 10000);
   const seen = new Set();
   const watch = (name) => state.db.collection(name).onSnapshot(snap => {
     state[name] = snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
     if (name === "items") noticeNew();
     if (name === "meta") tick();
     if (!seen.has(name)) { seen.add(name); state.loaded++; }
-    if (state.loaded >= 6) { clearTimeout(timer); if (state.error.startsWith("The board")) state.error = ""; }
+    if (state.loaded >= COLLECTIONS.length) { clearTimeout(timer); if (state.error.startsWith("The board")) state.error = ""; }
     render();
   }, e => { state.error = "The board's store reported: " + (e && e.message || e && e.code || "an error"); render(); });
-  watch("streams"); watch("items"); watch("log"); watch("talk"); watch("reads"); watch("meta");
+  for (const name of COLLECTIONS) watch(name);
 }
 (async () => {
   const use = window.claude && window.claude.use;
   state.db = use ? await window.claude.use("db") : null;
-  if (!state.db) { state.error = "This view cannot reach the board's store. Open it signed in on claude.ai."; state.loaded = 6; render(); return; }
+  if (!state.db) { state.error = "This view cannot reach the board's store. Open it signed in on claude.ai."; state.loaded = COLLECTIONS.length; render(); return; }
   start();
+  // Pin controls show unless the platform says this viewer cannot write. No answer keeps them, and a refused write decides.
+  window.claude.use("user").then(async (user) => {
+    if (!user) return;
+    if (await user.can("data.write") === false) state.canWrite = false;
+    state.viewerId = await user.id();
+    render();
+  }).catch(() => {});
   state.comments = await window.claude.use("comments");
   await refreshTell(); render();
   setInterval(async () => { const before = state.canTell; await refreshTell(); if (before !== state.canTell) renderBar(); }, 60000);

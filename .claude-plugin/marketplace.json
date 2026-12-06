@@ -11,8 +11,8 @@
       "description": "A glossary and a map of where the work stands, kept up in the background, for people who step away from a Claude Code session."
     },
     {
-      "name": "board",
-      "source": "./plugins/board",
+      "name": "river-board",
+      "source": "./plugins/river-board",
       "description": "A live management board for work that runs in several streams: one card per stream, the items that need you, your replies and a transcript, on a private page beside the session."
     }
   ]

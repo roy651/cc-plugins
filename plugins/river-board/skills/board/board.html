@@ -1,4 +1,4 @@
-<title>Work Board</title>
+<title>River Board</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
@@ -243,7 +243,7 @@ a { color: var(--accent); overflow-wrap: anywhere; }
 
 <div class="wrap">
   <header class="top">
-    <h1 id="boardTitle">Work Board</h1>
+    <h1 id="boardTitle">River Board</h1>
     <div class="headright">
       <div class="clock" id="clock"></div>
       <div class="meters" id="meters"></div>
@@ -379,7 +379,7 @@ function untilUtc(hour) {
   const m = Math.round((nextUtc(hour) - new Date()) / 60000); return Math.floor(m / 60) + " h " + pad(m % 60) + " min";
 }
 function boardMeta() { return (state.meta || []).find(m => m.id === "board") || {}; }
-function boardTitle() { return String(boardMeta().title || "Work Board"); }
+function boardTitle() { return String(boardMeta().title || "River Board"); }
 function tick() {
   const now = Date.now(); const c = document.getElementById("clock"); c.replaceChildren();
   const add = (label, value) => { const s = el("span", null, label + " "); s.append(el("b", null, value)); c.append(s); return s; };

@@ -1,4 +1,6 @@
-# board
+# River Board
+
+River Board: every stream of work, one place to steer.
 
 A live management board for a Claude Code session that runs several work streams at once.
 
@@ -48,10 +50,11 @@ Without these the skill says so and keeps the work in chat.
 
 ```
 claude plugin marketplace add roy651/cc-plugins
-claude plugin install board@cc-plugins
+claude plugin install river-board@cc-plugins
 ```
 
-Then run `/reload-plugins` in an open session, or start a new one.
+Then run `/reload-plugins` in an open session, or start a new one. The command is still `/board` (full form
+`/river-board:board`).
 
 ## Use
 

@@ -96,6 +96,8 @@ header.top.counting .clock { order: 1; flex-basis: 100%; }
 .cog { display: inline-flex; align-items: center; padding: 4px 6px; color: var(--muted); }
 .cog svg { width: 18px; height: 18px; }
 .menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 10; width: 260px; max-width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 12px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12); }
+/* .stack sets display, which would otherwise show the time zone name box while it is hidden. */
+#tzForm[hidden] { display: none; }
 .clock { display: flex; flex-wrap: wrap; gap: 4px 18px; font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .clock b { color: var(--fg); font-weight: 500; }
 /* The session's context window and quota use, as the status line shows them: a label, ten cells and the percent. */
@@ -182,8 +184,8 @@ button.small { font-size: 12px; padding: 2px 8px; }
 .opts { display: flex; flex-wrap: wrap; gap: 8px; }
 .rec { font-size: 13px; color: var(--muted); }
 textarea { font: inherit; width: 100%; box-sizing: border-box; min-height: 58px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); resize: vertical; }
-input.line { font: inherit; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); }
-input.line:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input.line, select.line { font: inherit; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); }
+input.line:focus-visible, select.line:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .newform { border: 1px dashed var(--accent); border-radius: 4px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .item { border-left: 3px solid var(--warn); padding: 2px 0 2px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -264,6 +266,13 @@ a { color: var(--accent); overflow-wrap: anywhere; }
           <div class="opts" id="themeOpts"><button class="opt" data-theme-choice="light">Light</button><button class="opt" data-theme-choice="dark">Dark</button><button class="opt" data-theme-choice="system">System</button></div>
           <div class="sub">Colours</div>
           <div class="opts" id="paletteOpts"><button class="opt" data-palette-choice="slate">Slate</button><button class="opt" data-palette-choice="paper">Paper</button><button class="opt" data-palette-choice="ocean">Ocean</button><button class="opt" data-palette-choice="contrast">Contrast</button></div>
+          <label class="sub" for="tzSelect">Time zone</label>
+          <select class="line" id="tzSelect"><option value="UTC">UTC</option><option value="device" id="tzDevice">This device</option><option value="other">Other</option></select>
+          <form class="stack" id="tzForm" hidden>
+            <input class="line" id="tzInput" type="text" maxlength="60" aria-label="Time zone name" placeholder="Europe/Berlin" autocomplete="off" spellcheck="false">
+            <div class="row"><button class="primary" type="submit">Apply</button></div>
+            <div class="err" id="tzErr" hidden></div>
+          </form>
           <label class="check"><input type="checkbox" id="logShow"> Show the log</label>
           <div class="hint" id="menuHint"></div>
         </div>
@@ -310,19 +319,77 @@ let flipId = "";
 let heldRead = null;        // { id, rank }
 
 function pad(n) { return String(n).padStart(2, "0"); }
-function untilUtc(hour) {
+
+// Time zone. Every stored time is UTC. The page shows times in the zone this viewer picked in the settings menu, UTC
+// by default, kept in this browser. Intl does the conversion, so daylight saving comes out right.
+const deviceZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (e) { return "UTC"; } })();
+// The IANA name a choice stands for ("device" is this device's zone), or "" when Intl does not know the name.
+// The device's own zone goes through the same check, since a browser can report a name its Intl then refuses.
+function zoneName(choice) {
+  const name = choice === "device" ? deviceZone : choice;
+  if (!name) return "";
+  try { return new Intl.DateTimeFormat(undefined, { timeZone: name }).resolvedOptions().timeZone; } catch (e) { return ""; }
+}
+// The two formatters are built once per zone change and reused for every time on the page.
+let tzChoice = "UTC", zone = "UTC", zoneFormat = null, zoneLabelFormat = null;
+// An unknown choice falls back to UTC.
+function applyZone(choice) {
+  const name = zoneName(choice);
+  tzChoice = name ? choice : "UTC"; zone = name || "UTC";
+  zoneFormat = new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  zoneLabelFormat = new Intl.DateTimeFormat(undefined, { timeZone: zone, timeZoneName: "short" });
+}
+let storedZone = "UTC";
+try { storedZone = localStorage.getItem("board-tz") || "UTC"; } catch (e) {}
+applyZone(storedZone);
+// Every time the page shows goes through here, in the chosen zone, 24 hour. form: "time" gives HH:MM, "stamp" gives
+// MM-DD HH:MM, "day" gives YYYY-MM-DD. `at` is epoch milliseconds or an ISO text. A time it cannot read gives "".
+function showTime(at, form) {
+  const ms = typeof at === "number" ? at : logTime(at);
+  if (!isFinite(ms)) return "";
+  const p = {};
+  for (const part of zoneFormat.formatToParts(ms)) p[part.type] = part.value;
+  const time = p.hour + ":" + p.minute;
+  return form === "day" ? p.year + "-" + p.month + "-" + p.day : form === "stamp" ? p.month + "-" + p.day + " " + time : time;
+}
+// The name shown after a time: "UTC", else the zone's short name at that moment (it changes with daylight saving).
+function zoneLabel(ms) {
+  if (zone === "UTC") return "UTC";
+  try {
+    const part = zoneLabelFormat.formatToParts(ms).find(x => x.type === "timeZoneName");
+    if (part) return part.value;
+  } catch (e) {}
+  return zone;
+}
+// A card's or an item's stamp: its `updatedAt` when that reads as a time, else the short text the session wrote,
+// which is UTC and says so when the page shows another zone.
+function stamp(x) {
+  const converted = showTime(x.updatedAt, "stamp");
+  if (converted) return converted;
+  const text = String(x.updated || "");
+  return text && zone !== "UTC" ? text + " UTC" : text;
+}
+
+function nextUtc(hour) {
   const now = new Date(); const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour));
   if (t <= now) t.setUTCDate(t.getUTCDate() + 1);
-  const m = Math.round((t - now) / 60000); return Math.floor(m / 60) + " h " + pad(m % 60) + " min";
+  return t;
+}
+function untilUtc(hour) {
+  const m = Math.round((nextUtc(hour) - new Date()) / 60000); return Math.floor(m / 60) + " h " + pad(m % 60) + " min";
 }
 function boardMeta() { return (state.meta || []).find(m => m.id === "board") || {}; }
 function boardTitle() { return String(boardMeta().title || "Work Board"); }
 function tick() {
-  const now = new Date(); const c = document.getElementById("clock"); c.replaceChildren();
-  const add = (label, value) => { const s = el("span", null, label + " "); s.append(el("b", null, value)); c.append(s); };
-  add("UTC", pad(now.getUTCHours()) + ":" + pad(now.getUTCMinutes()));
+  const now = Date.now(); const c = document.getElementById("clock"); c.replaceChildren();
+  const add = (label, value) => { const s = el("span", null, label + " "); s.append(el("b", null, value)); c.append(s); return s; };
+  const time = el("span"); time.append(el("b", null, showTime(now, "time")), document.createTextNode(" " + zoneLabel(now))); c.append(time);
   // Optional countdowns to daily events, set by Claude in the document meta/board: clocks: [{label, utcHour}].
-  for (const k of (boardMeta().clocks || []).slice(0, 4)) if (k && typeof k.utcHour === "number") add(String(k.label || "") + " in", untilUtc(k.utcHour));
+  // The time left is the same in every zone. Outside UTC the tooltip gives the target time in the chosen zone.
+  for (const k of (boardMeta().clocks || []).slice(0, 4)) if (k && typeof k.utcHour === "number") {
+    const span = add(String(k.label || "") + " in", untilUtc(k.utcHour));
+    if (zone !== "UTC") { const target = nextUtc(k.utcHour).getTime(); span.title = "At " + showTime(target, "time") + " " + zoneLabel(target); }
+  }
   document.querySelector("header.top").classList.toggle("counting", c.children.length > 1);
   drawMeters();
 }
@@ -344,7 +411,7 @@ function drawMeters() {
     let tip = name + ": " + Math.round(percent) + "% used";
     // The reset time comes as an ISO string, or as epoch seconds the way the status line receives it.
     const reset = key !== "h5" || m.h5reset == null ? null : new Date(typeof m.h5reset === "number" ? m.h5reset * 1000 : m.h5reset);
-    if (reset && !isNaN(reset)) tip += ", resets at " + pad(reset.getUTCHours()) + ":" + pad(reset.getUTCMinutes()) + " UTC";
+    if (reset && !isNaN(reset)) tip += ", resets at " + showTime(reset.getTime(), "time") + " " + zoneLabel(reset.getTime());
     meter.title = tip;
     box.append(meter);
   }
@@ -530,7 +597,7 @@ function renderItem(item) {
   card.id = "src-" + item.stream + "-i" + item.id;
   const head = el("div", "item-head");
   head.append(el("span", "chip", item.kind || "decision"), rich("span", "item-title", item.title || ""));
-  if (item.updated) head.append(el("span", "stream-meta", item.updated));
+  if (stamp(item)) head.append(el("span", "stream-meta", stamp(item)));
   card.append(head);
   if (item.blocks && !closed) card.append(renderBlocks(item.blocks, { stream: item.stream, item: item.id }));
   if (sent || closed) {
@@ -595,7 +662,7 @@ function updatesFace(s, f) {
     row.append(b, el("span", "wait", "Marks everything below as read.")); 
     const fresh = state.talk.filter(t => t.stream === s.id && t.who === "claude" && String(t.at || "") > f.readAt).sort((a, b) => String(a.at).localeCompare(String(b.at)));
     const box = el("div", "newbox"); box.append(el("div", "sub", "New since you last read"));
-    if (fresh.length) { const ul = el("ul"); for (const t of fresh) { const li = el("li"); li.append(el("time", null, String(t.at).slice(11, 16) + " UTC"), richText(" " + (t.text || ""), true)); ul.append(li); } box.append(ul); }
+    if (fresh.length) { const ul = el("ul"); for (const t of fresh) { const li = el("li"); li.append(el("time", null, showTime(t.at, "time") + " " + zoneLabel(logTime(t.at))), richText(" " + (t.text || ""), true)); ul.append(li); } box.append(ul); }
     else if (s.news) box.append(el("p", null, s.news));
     box.append(row); face.append(box);
   }
@@ -642,8 +709,7 @@ function talkFace(s) {
     const item = t.item ? state.items.find(i => i.id === t.item) : null;
     const d = el("div", "said" + (t.who === "claude" ? " claude" : ""));
     const who = el("div", "who"); who.append(el("b", null, t.who === "claude" ? "Claude" : "You"));
-    const when = String(t.at || "").slice(5, 16).replace("T", " ");
-    who.append(document.createTextNode(" · " + when + " UTC · " + (kinds[t.kind] || t.kind || "") + (item && t.who !== "claude" ? " on: " + (item.title || "") : "")));
+    who.append(document.createTextNode(" · " + showTime(t.at, "stamp") + " " + zoneLabel(logTime(t.at)) + " · " + (kinds[t.kind] || t.kind || "") + (item && t.who !== "claude" ? " on: " + (item.title || "") : "")));
     d.append(who, rich("div", "txt", t.text || "")); box.append(pinnable(d, s.id, { from: "talk", talk: t.id }, t.text || ""));
   }
   face.append(box); return face;
@@ -681,7 +747,7 @@ function pinsFace(s) {
   for (const p of mine) {
     const holds = pinSourceHolds(s, p);
     const box = el("div", "pin"); box.append(rich("div", "txt", p.text || ""));
-    box.append(el("div", "wait", "Pinned " + String(p.at || "").slice(5, 16).replace("T", " ") + " UTC, from " + pinPlace(p) + (holds ? "" : ". The source has changed since.")));
+    box.append(el("div", "wait", "Pinned " + showTime(p.at, "stamp") + " " + zoneLabel(logTime(p.at)) + ", from " + pinPlace(p) + (holds ? "" : ". The source has changed since.")));
     const row = el("div", "row");
     if (holds) { const go = el("button", "small", "Go to source"); go.addEventListener("click", () => goToSource(s, p)); row.append(go); }
     if (state.canWrite) { const un = el("button", "small", "Unpin"); un.addEventListener("click", () => unpin(p, un)); row.append(un); }
@@ -731,7 +797,7 @@ function renderStream(s) {
   if (f.open.length) badges.append(el("span", "pill needs", f.open.length + " need" + (f.open.length === 1 ? "s" : "") + " you"));
   if (f.sent.length) badges.append(el("span", "pill sentp", f.sent.length + " sent"));
   if (f.unread) badges.append(el("span", "pill new", "new"));
-  badges.append(el("span", "stream-meta", s.updated || ""));
+  badges.append(el("span", "stream-meta", stamp(s)));
   head.append(badges);
   head.addEventListener("click", (ev) => { if (ev.target.closest(".wno")) return; expanded[s.id] = !isOpen; render(); });
   card.append(head);
@@ -815,7 +881,7 @@ async function tellClaude(byHand) {
     const anchor = await state.comments.anchorFor(document.getElementById("tell"));
     await state.comments.sendToClaude({ anchor, text: "Read the board: " + n + " replies are waiting in the items collection." });
     lastTold = Date.now(); try { localStorage.setItem("board-told", String(lastTold)); } catch (e) {}
-    state.told = byHand ? "Sent to Claude. One press is enough." : "Claude was told at " + new Date().toISOString().slice(11, 16) + " UTC.";
+    state.told = byHand ? "Sent to Claude. One press is enough." : "Claude was told at " + showTime(lastTold, "time") + " " + zoneLabel(lastTold) + ".";
     return true;
   } catch (e) { if (byHand) state.told = "Could not reach Claude from here. Say \"read the board\" in the chat."; return false; }
 }
@@ -882,7 +948,8 @@ function showMenu(open) {
   const canSend = !!state.comments && state.canTell === "available";
   snapNow.hidden = !canSend; titleOpen.hidden = !canSend; clocksOpen.hidden = !canSend;
   if (!open || !canSend) { titleForm.hidden = true; clocksForm.hidden = true; }
-  if (!open) menuHint.textContent = "";
+  // A closed menu forgets a time zone name that was typed but not applied.
+  if (!open) { menuHint.textContent = ""; showTzChoice(); }
 }
 cog.addEventListener("click", () => showMenu(menu.hidden));
 document.addEventListener("click", (ev) => { if (!menu.hidden && !ev.target.closest(".menuwrap")) showMenu(false); });
@@ -966,6 +1033,34 @@ document.getElementById("paletteOpts").addEventListener("click", (ev) => {
   try { localStorage.setItem("board-palette", paletteChoice); } catch (e) {}
 });
 
+// Time zone: UTC, this device's zone, or any IANA name typed under Other. A choice applies at once and is kept per
+// viewer. An unknown name is refused: the zone stays as it was and nothing is stored.
+const tzSelect = document.getElementById("tzSelect"), tzForm = document.getElementById("tzForm");
+const tzInput = document.getElementById("tzInput"), tzErr = document.getElementById("tzErr");
+document.getElementById("tzDevice").textContent = "This device (" + deviceZone + ")";
+function showTzChoice() {
+  tzSelect.value = tzChoice === "UTC" || tzChoice === "device" ? tzChoice : "other";
+  tzForm.hidden = tzSelect.value !== "other";
+  tzInput.value = tzSelect.value === "other" ? tzChoice : "";
+  tzErr.hidden = true;
+}
+function chooseZone(choice) {
+  applyZone(choice);
+  try { localStorage.setItem("board-tz", tzChoice); } catch (e) {}
+  showTzChoice(); tick(); render();
+}
+showTzChoice();
+tzSelect.addEventListener("change", () => {
+  if (tzSelect.value !== "other") { chooseZone(tzSelect.value); return; }
+  tzForm.hidden = false; tzErr.hidden = true; tzInput.focus();
+});
+tzForm.addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const name = zoneName(tzInput.value.trim());
+  if (!name) { tzErr.textContent = "Unknown time zone. Use a name such as Europe/Berlin."; tzErr.hidden = false; return; }
+  chooseZone(name);
+});
+
 // The log: every transcript line of every card, archived cards included, merged with the board's own log lines and
 // sorted by time, newest first. The page builds it from what the board already holds, so Claude writes nothing extra
 // for it. Each line is cut mechanically to its first sentence, at most 110 characters. The full text is the tooltip.
@@ -1018,7 +1113,7 @@ function logRow(e) {
   const row = el("div", "logrow");
   const full = String(e.text == null ? "" : e.text);
   row.title = isNaN(e.time) && e.at ? e.at + "\n" + full : full;
-  row.append(el("time", null, isNaN(e.time) ? "" : new Date(e.time).toISOString().slice(11, 16)));
+  row.append(el("time", null, showTime(e.time, "time")));
   const chip = e.card && hasNumber(e.card) ? el("span", "wno", "W" + e.card.no) : el("span");
   const text = el(e.card ? "button" : "span", "logtxt", firstSentence(full));
   text.id = "log-" + e.key;  // a stable id, so render() gives focus back after a live update
@@ -1043,10 +1138,11 @@ function renderLog() {
   const box = document.getElementById("log");
   // Rows are built only while the log is open.
   if (!logFold.open) { box.replaceChildren(); return; }
-  const today = new Date().toISOString().slice(0, 10);
+  // Days and "today" follow the chosen time zone.
+  const today = showTime(Date.now(), "day");
   const groups = [];
   for (const e of entries.slice(0, logLimit)) {
-    const day = isNaN(e.time) ? "none" : new Date(e.time).toISOString().slice(0, 10);
+    const day = isNaN(e.time) ? "none" : showTime(e.time, "day");
     if (!groups.length || groups[groups.length - 1].day !== day) groups.push({ day, rows: [] });
     groups[groups.length - 1].rows.push(logRow(e));
   }
@@ -1108,7 +1204,7 @@ newForm.addEventListener("submit", async (ev) => {
   try {
     const at = new Date().toISOString();
     const no = await takeNumber();
-    const ref = await state.db.collection("streams").add({ no, title, state: "idle", createdBy: "you", order: 0.1, summary: "Opened by you. Waiting for Claude to pick it up.", updated: at.slice(5, 16).replace("T", " "), updatedAt: "" });
+    const ref = await state.db.collection("streams").add({ no, title, state: "idle", createdBy: "you", order: 0.1, summary: "Opened by you. Waiting for Claude to pick it up.", updated: at.slice(5, 16).replace("T", " "), updatedAt: at, readAt: at });
     await state.db.collection("items").add({ stream: ref.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: at });
     logTalk(ref.id, "", "note", text); tellSoon();
     expanded[ref.id] = true; tabs[ref.id] = "updates"; state.told = "";

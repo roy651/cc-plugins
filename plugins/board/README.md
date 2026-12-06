@@ -19,6 +19,8 @@ stream to it. You answer on it, per item.
   after you send something.
 - **Alerts**: a chime when a new item needs you while the tab is not in front.
 - **An archive** for finished streams, and a log.
+- **A settings menu** (the cog in the header): ask Claude for a snapshot or a new title, and pick a light, dark or
+  system theme for your own view.
 
 ## How it works
 
@@ -47,9 +49,13 @@ Then run `/reload-plugins` in an open session, or start a new one.
 - Ask for it: "open a board for this work", or `/board open`.
 - Answer on the page. Press "Tell Claude to read the board", or say "read the board" in the chat.
 - `/board <text>` opens a new work stream with that text as its first note.
+- `/board title <name>` changes the board's title. A new board takes the project folder's name.
+- `/board snapshot` writes `.claude/board/open.md`, `.claude/board/archived.md` and a full
+  `.claude/board/snapshot.json`. The snapshot is a copy for reading. The board stays the source of truth.
 
 The board's address is kept in `.claude/board.json` in the project folder, so a later session finds the same
-board.
+board. In a new session, `/board` reads the whole board, says what waits for you and starts watching it. If replies
+from the page cannot wake the new session yet, Claude asks you to paste the board's link once.
 
 ## Files
 
@@ -57,6 +63,7 @@ board.
 |---|---|
 | `skills/board/SKILL.md` | The protocol Claude follows: the data model, how to write a card, how to read replies |
 | `skills/board/board.html` | The page: a generic renderer, published as it is |
+| `skills/board/snapshot.py` | Builds the snapshot files from the board's documents |
 | `commands/board.md` | The `/board` command |
 
 ## Limits

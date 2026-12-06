@@ -1,13 +1,19 @@
 ---
-description: Open this project's management board, or read the replies waiting on it
-argument-hint: "[open | read | <a note for a new work stream>]"
+description: Open this project's management board, read the replies waiting on it, change its title or snapshot it
+argument-hint: "[open | read | title <name> | snapshot | <board link> | <a note for a new work stream>]"
 ---
 
 Load the `board` skill and follow it.
 
 - With no argument or `read`: if `.claude/board.json` exists, read the replies waiting on that board and act on
-  them as the skill says. If no board exists, offer to open one and list the work streams you would put on it.
+  them as the skill says. In a session that has not used the board yet, run the skill's "Resume a board" first. If
+  no board exists, offer to open one and list the work streams you would put on it.
 - With `open`: open a board for this project if none exists, seeded with the session's current work streams.
+- With `title <name>`: change the board's title as the skill's "Change the title" says.
+- With `snapshot`: write the snapshot files as the skill's "Snapshot" says.
+- With a claude.ai artifact link: this is the board's link, pasted so the watch can arm replies. If it matches
+  `.claude/board.json`, run "Resume a board". If it differs from the pointer's link, ask the person which board to
+  use and change nothing until they answer. If no pointer exists, ask before adopting it as this project's board.
 - With any other text: add a work stream to the board with that text as its first note, then plan it.
 
 Arguments: $ARGUMENTS

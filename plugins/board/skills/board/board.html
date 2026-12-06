@@ -26,8 +26,12 @@
 body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; line-height: 1.5;
   padding-block: 20px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
 .wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
-header.top { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; justify-content: space-between; border-bottom: 2px solid var(--fg); padding-bottom: 10px; }
+header.top { position: relative; display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; justify-content: space-between; border-bottom: 2px solid var(--fg); padding-bottom: 10px; }
 header.top h1 { font-size: 22px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+.headright { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.cog { display: inline-flex; align-items: center; padding: 4px 6px; color: var(--muted); }
+.cog svg { width: 18px; height: 18px; }
+.menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 10; width: 260px; max-width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 12px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12); }
 .clock { display: flex; flex-wrap: wrap; gap: 4px 18px; font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .clock b { color: var(--fg); font-weight: 500; }
 .bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; }
@@ -125,13 +129,29 @@ details.fold > .stack { margin-top: 10px; }
 .talk .said .who b { text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; color: var(--fg); }
 .log { font-family: var(--mono); font-size: 12.5px; display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; }
 .log time { color: var(--muted); white-space: nowrap; }
-@media (max-width: 520px) { .kv { grid-template-columns: 1fr; } .stream-head { grid-template-columns: auto 1fr; } .badges { grid-column: 1 / -1; justify-content: flex-start; } }
+@media (max-width: 520px) { .menu { left: 0; width: auto; } .kv { grid-template-columns: 1fr; } .stream-head { grid-template-columns: auto 1fr; } .badges { grid-column: 1 / -1; justify-content: flex-start; } }
 </style>
 
 <div class="wrap">
   <header class="top">
     <h1 id="boardTitle">Work Board</h1>
-    <div class="clock" id="clock"></div>
+    <div class="headright">
+      <div class="clock" id="clock"></div>
+      <div class="menuwrap">
+        <button class="cog" id="cog" aria-label="Board settings" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+        <div class="menu" id="menu" hidden>
+          <button id="snapNow" hidden>Snapshot now</button>
+          <button id="titleOpen" hidden>Change title</button>
+          <form class="stack" id="titleForm" hidden>
+            <input class="line" id="titleInput" type="text" maxlength="90" aria-label="New board title">
+            <div class="row"><button class="primary" type="submit">Send to Claude</button><button type="button" id="titleCancel">Cancel</button></div>
+          </form>
+          <div class="sub">Theme</div>
+          <div class="opts" id="themeOpts"><button class="opt" data-theme-choice="light">Light</button><button class="opt" data-theme-choice="dark">Dark</button><button class="opt" data-theme-choice="system">System</button></div>
+          <div class="hint" id="menuHint"></div>
+        </div>
+      </div>
+    </div>
   </header>
   <div class="bar">
     <div class="tally" id="tally"></div>
@@ -205,9 +225,12 @@ function renderBlocks(blocks) {
       if (b.label) c.append(el("span", "tag", b.label));
       c.append(el("pre", null, b.v), copyButton(String(b.v))); box.append(c);
     } else if (b.t === "table") {
+      // A table may also come as v: [[header cells], [row cells], ...] with no head or rows.
+      const fromV = !b.head && !b.rows && Array.isArray(b.v);
+      const headCells = fromV ? b.v[0] : b.head, rows = fromV ? b.v.slice(1) : b.rows;
       const w = el("div", "tablebox"); const t = el("table");
-      if (b.head) { const tr = el("tr"); for (const h of b.head) tr.append(el("th", null, h)); t.append(tr); }
-      for (const r of b.rows || []) { const tr = el("tr"); for (const x of r) tr.append(el("td", null, x)); t.append(tr); }
+      if (headCells) { const tr = el("tr"); for (const h of headCells) tr.append(el("th", null, h)); t.append(tr); }
+      for (const r of rows || []) { const tr = el("tr"); for (const x of r) tr.append(el("td", null, x)); t.append(tr); }
       w.append(t); box.append(w);
     }
   }
@@ -236,6 +259,7 @@ function renderItem(item) {
   const card = el("div", "item" + (sent ? " sent" : "") + (closed ? " closed" : ""));
   const head = el("div", "item-head");
   head.append(el("span", "chip", item.kind || "decision"), el("span", "item-title", item.title || ""));
+  if (item.updated) head.append(el("span", "stream-meta", item.updated));
   card.append(head);
   if (item.blocks && !closed) card.append(renderBlocks(item.blocks));
   if (sent || closed) {
@@ -509,6 +533,68 @@ document.getElementById("alerts").addEventListener("click", () => {
   showAlerts();
 });
 document.addEventListener("click", () => { if (alerts.on) armSound(); });
+
+// Settings menu. "Snapshot now" and "Change title" send a request to Claude the same way as the tell button: a
+// comment sent to Claude, whose text starts with "Board request:". The theme is this viewer's own choice.
+const menu = document.getElementById("menu"), cog = document.getElementById("cog"), menuHint = document.getElementById("menuHint");
+const titleForm = document.getElementById("titleForm"), titleInput = document.getElementById("titleInput");
+const snapNow = document.getElementById("snapNow"), titleOpen = document.getElementById("titleOpen");
+function showMenu(open) {
+  menu.hidden = !open; cog.setAttribute("aria-expanded", String(open));
+  // The two requests show only to a viewer who can send to Claude, like the tell button.
+  const canSend = !!state.comments && state.canTell === "available";
+  snapNow.hidden = !canSend; titleOpen.hidden = !canSend;
+  if (!open || !canSend) titleForm.hidden = true;
+  if (!open) menuHint.textContent = "";
+}
+cog.addEventListener("click", () => showMenu(menu.hidden));
+document.addEventListener("click", (ev) => { if (!menu.hidden && !ev.target.closest(".menuwrap")) showMenu(false); });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !menu.hidden) { showMenu(false); cog.focus(); } });
+
+async function requestFromClaude(text, chatFallback, button) {
+  button.disabled = true;
+  let sent = false;
+  try {
+    if (state.comments && await state.comments.canSendToClaude() === "available") {
+      const anchor = await state.comments.anchorFor(cog);
+      await state.comments.sendToClaude({ anchor, text });
+      sent = true;
+    }
+  } catch (e) {}
+  menuHint.textContent = sent ? "Sent to Claude." : "Could not reach Claude from here. Type " + chatFallback + " in the chat.";
+  // One request a minute, like the tell button, so repeated clicks do not open several threads.
+  setTimeout(() => { button.disabled = false; }, 60000);
+  return sent;
+}
+snapNow.addEventListener("click", (ev) => {
+  requestFromClaude("Board request: snapshot. Write the snapshot files now.", "/board snapshot", ev.currentTarget);
+});
+titleOpen.addEventListener("click", () => {
+  titleForm.hidden = !titleForm.hidden; menuHint.textContent = "";
+  if (!titleForm.hidden) { titleInput.value = boardTitle(); titleInput.focus(); titleInput.select(); }
+});
+document.getElementById("titleCancel").addEventListener("click", () => { titleForm.hidden = true; });
+titleForm.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const name = titleInput.value.trim(); if (!name) return;
+  const sent = await requestFromClaude("Board request: change the title to: " + name, "/board title " + name, titleForm.querySelector("button[type=submit]"));
+  if (sent) titleForm.hidden = true;
+});
+
+// Theme: light, dark, or system (follow the device). Kept per viewer in this browser.
+function applyTheme(choice) {
+  if (choice === "light" || choice === "dark") document.documentElement.dataset.theme = choice;
+  else delete document.documentElement.dataset.theme;
+  for (const b of document.querySelectorAll("[data-theme-choice]")) b.setAttribute("aria-pressed", String(b.dataset.themeChoice === choice));
+}
+let themeChoice = "system";
+try { themeChoice = localStorage.getItem("board-theme") || "system"; } catch (e) {}
+applyTheme(themeChoice);
+document.getElementById("themeOpts").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-theme-choice]"); if (!b) return;
+  themeChoice = b.dataset.themeChoice; applyTheme(themeChoice);
+  try { localStorage.setItem("board-theme", themeChoice); } catch (e) {}
+});
 
 const newForm = document.getElementById("newForm");
 document.getElementById("newStream").addEventListener("click", () => { newForm.hidden = !newForm.hidden; if (!newForm.hidden) document.getElementById("nsTitle").focus(); });

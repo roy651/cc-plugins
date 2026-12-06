@@ -10,6 +10,8 @@ stream to it. You answer on it, per item.
 
 - **One card per work stream**, with a status, a stable title and a one-line tagline that says what is new, what
   blocks, or whose move it is. Cards that need you come first, cards with news second.
+- **Card numbers**: every card has a number, W1, W2 and so on, given once and never reused. Say "merge W3 into W7"
+  and Claude knows which cards you mean. A click on the number copies it.
 - **Four sides per card**: updates and findings (with "New since you last read", what is running, what is next),
   the items that need you, the raw transcript of that stream (its last five lines, with "Show all"), and your pins.
 - **Pins**: pin a block, a transcript line or any text you select on a card, and find it again from the Pins side.
@@ -24,6 +26,8 @@ stream to it. You answer on it, per item.
 - **A settings menu** (the cog in the header): ask Claude for a snapshot, a new title or new countdowns, and pick a
   light, dark or system theme for your own view.
 - **Colour palettes**: Slate, Paper, Ocean or Contrast, each with a light and a dark set, chosen in the cog per viewer.
+- **Session meters** in the header: the session's context window, 5 hour quota and 7 day quota, as your status line
+  shows them, if you add one line to your status line script (see below).
 
 ## How it works
 
@@ -63,6 +67,22 @@ Then run `/reload-plugins` in an open session, or start a new one.
 The board's address is kept in `.claude/board.json` in the project folder, so a later session finds the same
 board. In a new session, `/board` reads the whole board, says what waits for you and starts watching it. If replies
 from the page cannot wake the new session yet, Claude asks you to paste the board's link once.
+
+## Session meters
+
+The page cannot read the session's context window or quotas. Your status line receives them on every draw, so one
+line in your status line script copies them to a file in the project, and Claude copies that file to the board with
+its next board write. The line assumes the script holds the status line's JSON in `$input` and that `jq` is
+installed. It writes only in a project that has a board (`.claude/board.json`), never changes the script's exit
+status, and leaves no half-written file:
+
+```bash
+{ d=$(jq -r '.workspace.project_dir // .cwd // empty' <<<"$input"); f="$d/.claude/board/meters"; [ -n "$d" ] && [ -f "$d/.claude/board.json" ] && { mkdir -p "$d/.claude/board" && jq -c '{ctx: .context_window.used_percentage, h5: .rate_limits.five_hour.used_percentage, h5reset: (.rate_limits.five_hour.resets_at | if type == "number" then floor | todate else null end), d7: .rate_limits.seven_day.used_percentage, at: (now | floor | todate)}' <<<"$input" > "$f.tmp" && mv "$f.tmp" "$f.json" || rm -f "$f.tmp"; }; } 2>/dev/null || true
+```
+
+Two sessions in one project write the same file: the last draw wins, so the meters may show the other session's
+numbers. The page shows how old the numbers are and greys them out after 30 minutes. Without the line the header
+shows no meters.
 
 ## Files
 

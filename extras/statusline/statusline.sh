@@ -68,6 +68,9 @@ if [ -n "$seven_day_used" ]; then
   line2+="${dim}7d${reset} $(bar "$percent" "$pink") ${pink}${percent}%${reset}"
 fi
 
+# Board plugin: copy the session meters to the project's board folder (only in a project with a board).
+{ d=$(jq -r '.workspace.project_dir // .cwd // empty' <<<"$input"); f="$d/.claude/board/meters"; [ -n "$d" ] && [ -f "$d/.claude/board.json" ] && { mkdir -p "$d/.claude/board" && jq -c '{ctx: .context_window.used_percentage, h5: .rate_limits.five_hour.used_percentage, h5reset: (.rate_limits.five_hour.resets_at | if type == "number" then floor | todate else null end), d7: .rate_limits.seven_day.used_percentage, at: (now | floor | todate)}' <<<"$input" > "$f.tmp" && mv "$f.tmp" "$f.json" || rm -f "$f.tmp"; }; } 2>/dev/null || true
+
 echo "$line1"
 if [ -n "$line2" ]; then
   echo "$line2"

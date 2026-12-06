@@ -20,4 +20,6 @@ Load the `board` skill and follow it.
   use and change nothing until they answer. If no pointer exists, ask before adopting it as this project's board.
 - With any other text: add a work stream to the board with that text as its first note, then plan it.
 
+A `W<n>` in any argument names the card with that number, as the skill's "Card numbers" says.
+
 Arguments: $ARGUMENTS

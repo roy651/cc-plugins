@@ -23,8 +23,8 @@ It needs the `Artifact` tool with the `db` and `comments` capabilities, and the 
    edit the page for content.
 3. The title is the one the person gave, or else the project folder's name.
 4. Write `.claude/board.json`, and save the URL where this project keeps cross-session notes.
-5. Seed the database with one `ArtifactData` batch: the `meta/board` document with the title, one `streams`
-   document per work stream, the open `items`, a first `log` line. Then list one collection once to confirm the
+5. Seed the database with one `ArtifactData` batch: the `meta/board` document with the title and `lastNo`, one
+   `streams` document per work stream numbered from 1 (see "Card numbers"), the open `items`, a first `log` line. Then list one collection once to confirm the
    writes read back. Write no `clocks`: a new board has no countdowns unless the person asks for them (see
    "Countdowns").
 6. Give the person the link. Say that it is private to them and that you could not see it rendered.
@@ -42,7 +42,8 @@ On `/board` in a session that has not used the board yet, or when the person say
 2. Read the whole board: list `meta`, `streams`, `items` and `talk`. Keep the cards, the open and answered items,
    and the newest transcript lines in mind.
 3. If there is no `meta/board` document, create it with the pointer's title. An existing board keeps its title.
-   If `meta/board.title` and the pointer differ, the board wins: fix the pointer.
+   If `meta/board.title` and the pointer differ, the board wins: fix the pointer. If any card has no `no`, number
+   the cards as "Card numbers" says.
 4. Start watching the board: `ArtifactComments` with `action: "watch"` and the board's `url`, then `action:
    "watch"` with no `url` to list the watches. A "Tell Claude" press wakes this session only while the board's row
    says auto-replies armed. A watch started from the pointer file alone does not arm them: it arms only when the
@@ -54,6 +55,28 @@ On `/board` in a session that has not used the board yet, or when the person say
 5. Handle the answered items as "Reading replies" says.
 6. Say in the chat, in a few lines, what is waiting: the items open for the person per card, the replies you just
    handled, and any card that looks stale (see "Before a report").
+
+## Card numbers
+
+Every card has a number, shown on the page as `W<n>` (W for workstream): W1, W2, and so on. It is the integer field
+`no` on the stream. A number is given once, never changes, is never reused, and stays when the card is archived,
+like a ticket number. Items have no number.
+
+- The counter is `meta/board.lastNo` (absent means 0). To make a card, read `meta/board`, then in one batch update
+  `meta/board` with `lastNo` one higher, pinned with `if_version`, and write the stream with that number as `no`.
+  If the pinned write is refused, read `meta/board` again and take the next number. If a card already holds a
+  number above `lastNo`, start above that card's number instead. A batch may name a document only once: when the
+  same batch also changes other fields of `meta/board`, such as `meters`, put them all in this one entry.
+- The page numbers the cards the person makes there the same way.
+- A board with cards that have no `no` (made before cards had numbers): number every one of them, archived ones
+  included, after the highest number in use. Cards with `createdAt` go first, oldest first, then the rest in the
+  order of `order`. Set `lastNo` to the last number given. Write it all in one batch, `meta/board` pinned with
+  `if_version`. The page shows no number on a card without `no`.
+- `W<n>` in a note, a reply or a chat message means the card whose `no` is n.
+- When a card or a transcript line speaks of another card, name it as `W<n> <title>`, for example `W3 Nightly
+  suite`.
+- Merging two cards: the emptied card's `summary` starts with "Merged into W<n>.", and the receiving card's `news`
+  names the card it took in, as `W<n> <title>`.
 
 ## Change the title
 
@@ -77,6 +100,25 @@ without clocks shows only the UTC time. `/board countdowns <line>`, or a "Board 
    new countdowns.
 
 The page writes nothing itself and shows the new countdowns at once.
+
+## Session meters
+
+The header can show three small meters, as the status line shows them: this session's context window, its 5 hour
+quota and its 7 day quota. The page cannot read them, so the session copies them into `meta/board.meters`:
+`{ctx, h5, h5reset, d7, at}`, three percentages as numbers, the 5 hour reset time and the time the numbers were
+read, both ISO strings in UTC. Only the session writes them.
+
+- The numbers come from `.claude/board/meters.json` in the project folder, which the person's status line writes in
+  that same shape (the README shows the line to add).
+- With every board write, read that file if it exists. If its `at` is newer than the stored `meters.at`, add an
+  update of `meta/board` with the whole `meters` object to the same batch, pinned with `if_version`. A batch may
+  name a document only once: if the batch already updates `meta/board` (a new `lastNo`, a title, countdowns), put
+  `meters` into that same entry. An update merges nested fields, so write a percentage the file does not hold as
+  `null`.
+- No file, or a file that does not parse: skip silently. Never invent or estimate a number.
+- With several sessions on one board, only the home session writes the meters.
+
+The page shows the age of the numbers, and greys the meters out when they are more than 30 minutes old.
 
 ## Snapshot
 
@@ -140,6 +182,10 @@ These checks cover the cards this session owns (see "Several sessions on one boa
   does, create it.
 - A card with an open checklist in its blocks or an open item is never set to `done` and never archived.
 - A card whose "Updates and findings" tab runs past about 30 lines is compacted first, as "Writing a card" says.
+- Every card, archived ones included, has a `no`. Number any that lack one, as "Card numbers" says.
+- No two cards share a `no`. If two do, the card created later (by `createdAt` when both have one, else by the
+  time of each card's first transcript line) takes the next free number. Raise `lastNo` to it in the same batch,
+  pinned with `if_version`, and add a `log` line that names the card's title, its old and its new number.
 
 ## The data
 
@@ -148,8 +194,8 @@ change.
 
 | Collection | Document | Fields |
 |---|---|---|
-| `meta` | `board` | `title`, and `clocks`: up to four `{label, utcHour}` shown as countdowns in the header (see "Countdowns") |
-| `streams` | one per work stream, a short stable id | `order`, `title`, `state`, `summary`, `news`, `running`, `blocked`, `next`, `blocks`, `updated`, `updatedAt`, `archived`, and optional `readAt` (marks the card read up to that time) and `owner` (the name of the session that owns the card) |
+| `meta` | `board` | `title`, `clocks`: up to four `{label, utcHour}` shown as countdowns in the header (see "Countdowns"), `lastNo`: the last card number given (see "Card numbers"), and `meters`: `{ctx, h5, h5reset, d7, at}` (see "Session meters") |
+| `streams` | one per work stream, a short stable id | `no` (the card number, see "Card numbers"), `order`, `title`, `state`, `summary`, `news`, `running`, `blocked`, `next`, `blocks`, `updated`, `updatedAt`, `archived`, and optional `readAt` (marks the card read up to that time) and `owner` (the name of the session that owns the card) |
 | `items` | one per thing that needs the person | `order`, `stream`, `kind`, `title`, `blocks`, `options`, `recommend`, `status`, `askedBy`, `answer`, `seenAt`, `updated` (short time text beside the title). The page writes `choice`, `reply`, `repliedAt` |
 | `talk` | one per line of a stream's transcript | `stream`, `item`, `who` (`you` or `claude`), `kind`, `text`, `at` |
 | `log` | one per milestone | `at`, `text` |

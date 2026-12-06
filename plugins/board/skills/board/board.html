@@ -295,7 +295,7 @@ function updatesFace(s, f) {
   if (f.unread) {
     const row = el("div", "row");
     const b = el("button", "primary", "Mark read");
-    b.addEventListener("click", async () => { b.disabled = true; try { await state.db.doc("reads/" + s.id).set({ at: new Date().toISOString() }); } catch (e) { fail(e); } });
+    b.addEventListener("click", async () => { b.disabled = true; try { await state.db.doc("reads/" + s.id).set({ at: [new Date().toISOString(), String(s.updatedAt || "")].sort().pop() }); } catch (e) { fail(e); } });
     row.append(b, el("span", "wait", "Marks everything below as read.")); 
     const fresh = state.talk.filter(t => t.stream === s.id && t.who === "claude" && String(t.at || "") > f.readAt).sort((a, b) => String(a.at).localeCompare(String(b.at)));
     const box = el("div", "newbox"); box.append(el("div", "sub", "New since you last read"));

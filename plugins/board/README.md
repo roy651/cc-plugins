@@ -21,8 +21,9 @@ stream to it. You answer on it, per item.
   after you send something.
 - **Alerts**: a chime when a new item needs you while the tab is not in front.
 - **An archive** for finished streams, and a log.
-- **A settings menu** (the cog in the header): ask Claude for a snapshot or a new title, and pick a light, dark or
-  system theme for your own view.
+- **A settings menu** (the cog in the header): ask Claude for a snapshot, a new title or new countdowns, and pick a
+  light, dark or system theme for your own view.
+- **Colour palettes**: Slate, Paper, Ocean or Contrast, each with a light and a dark set, chosen in the cog per viewer.
 
 ## How it works
 
@@ -52,6 +53,8 @@ Then run `/reload-plugins` in an open session, or start a new one.
 - Answer on the page. Press "Tell Claude to read the board", or say "read the board" in the chat.
 - `/board <text>` opens a new work stream with that text as its first note.
 - `/board title <name>` changes the board's title. A new board takes the project folder's name.
+- `/board countdowns daily update 20, smoke 22` shows up to four countdowns in the header, to those UTC hours. A
+  new board has none, and the cog's "Countdowns" entry asks Claude for the same change.
 - `/board snapshot` writes `.claude/board/open.md`, `.claude/board/archived.md` and a full
   `.claude/board/snapshot.json`. The snapshot is a copy for reading. The board stays the source of truth.
 - `/board restore <path to snapshot.json>` loads a snapshot into a new, empty board. It refuses a board that already

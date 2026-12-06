@@ -5,23 +5,84 @@
 /* Layout: one column of work stream cards. A card has two faces, Updates and Needs you. Cards that wait for the
    operator come first, cards with unread news second, the rest in their own order. The log closes the page. */
 :root {
-  --bg: #ffffff; --surface: #f5f6f9; --line: #dfe2ea; --fg: #171a22; --muted: #5d6474;
-  --accent: #3d3bd1; --accent-soft: #ecebff;
-  --ok: #1b7a4b; --ok-soft: #e3f4ea; --warn: #9a5b00; --warn-soft: #fff1d6;
-  --bad: #b3261e; --bad-soft: #fde7e5; --idle: #5d6474; --idle-soft: #eceef3;
   --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
 }
+/* Colour palettes, chosen per viewer in the settings menu (data-palette on the root, none means Slate). Each palette
+   has a light set and a dark set of the same tokens. The dark set applies when the device is dark and the viewer did
+   not pick light, or when the viewer picked dark. Only these tokens change between palettes. */
+
+/* Slate, the default */
+:root {
+  --bg: #f3f4f7; --surface: #e5e8ee; --line: #aab0bd; --fg: #171a22; --muted: #485062;
+  --accent: #3836c4; --accent-soft: #e3e2fa;
+  --ok: #176a41; --ok-soft: #d9eee1; --warn: #844d00; --warn-soft: #f8e7c6;
+  --bad: #a8231b; --bad-soft: #f9e0dd; --idle: #485062; --idle-soft: #e2e5ec; color-scheme: light;
+}
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-  --bg: #12141a; --surface: #1b1e27; --line: #2e3340; --fg: #e8eaf0; --muted: #9aa1b2;
+  --bg: #12141a; --surface: #1b1e27; --line: #363c4a; --fg: #e8eaf0; --muted: #9aa1b2;
   --accent: #a3a1ff; --accent-soft: #26264d;
   --ok: #6fd3a0; --ok-soft: #173326; --warn: #f0b860; --warn-soft: #3a2c10;
   --bad: #ff8f86; --bad-soft: #3d1a18; --idle: #9aa1b2; --idle-soft: #262a35; color-scheme: dark } }
 :root[data-theme="dark"] {
-  --bg: #12141a; --surface: #1b1e27; --line: #2e3340; --fg: #e8eaf0; --muted: #9aa1b2;
+  --bg: #12141a; --surface: #1b1e27; --line: #363c4a; --fg: #e8eaf0; --muted: #9aa1b2;
   --accent: #a3a1ff; --accent-soft: #26264d;
   --ok: #6fd3a0; --ok-soft: #173326; --warn: #f0b860; --warn-soft: #3a2c10;
   --bad: #ff8f86; --bad-soft: #3d1a18; --idle: #9aa1b2; --idle-soft: #262a35; color-scheme: dark }
+
+/* Paper: warm off-white, and a warm dark */
+:root[data-palette="paper"] {
+  --bg: #f7f3ec; --surface: #ebe5da; --line: #b8af9f; --fg: #211d17; --muted: #554c3f;
+  --accent: #7a3f12; --accent-soft: #f1e1d0;
+  --ok: #2f6b2a; --ok-soft: #e1ecd6; --warn: #855000; --warn-soft: #f6e5c4;
+  --bad: #a32a20; --bad-soft: #f6dfd8; --idle: #5c5448; --idle-soft: #e8e1d5; color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root[data-palette="paper"]:not([data-theme="light"]) {
+  --bg: #1a1714; --surface: #24201b; --line: #423b32; --fg: #ede6da; --muted: #b0a594;
+  --accent: #e6a970; --accent-soft: #3b2a1c;
+  --ok: #9ccf8a; --ok-soft: #22301b; --warn: #e8bd6a; --warn-soft: #3a2c12;
+  --bad: #f39a88; --bad-soft: #3e1e18; --idle: #b0a594; --idle-soft: #2e2922; color-scheme: dark } }
+:root[data-palette="paper"][data-theme="dark"] {
+  --bg: #1a1714; --surface: #24201b; --line: #423b32; --fg: #ede6da; --muted: #b0a594;
+  --accent: #e6a970; --accent-soft: #3b2a1c;
+  --ok: #9ccf8a; --ok-soft: #22301b; --warn: #e8bd6a; --warn-soft: #3a2c12;
+  --bad: #f39a88; --bad-soft: #3e1e18; --idle: #b0a594; --idle-soft: #2e2922; color-scheme: dark }
+
+/* Ocean: a blue-green accent */
+:root[data-palette="ocean"] {
+  --bg: #f1f6f7; --surface: #e0eaed; --line: #a0b2b8; --fg: #10222a; --muted: #3e5660;
+  --accent: #006d77; --accent-soft: #d8eef0;
+  --ok: #1c6b45; --ok-soft: #d9eee2; --warn: #8a4f00; --warn-soft: #f6e6c6;
+  --bad: #a62a22; --bad-soft: #f8e0dc; --idle: #475b63; --idle-soft: #dde7ea; color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root[data-palette="ocean"]:not([data-theme="light"]) {
+  --bg: #0e171b; --surface: #162227; --line: #2f4148; --fg: #e3eef1; --muted: #94adb5;
+  --accent: #5fd0d8; --accent-soft: #133a3f;
+  --ok: #74d6a4; --ok-soft: #15332a; --warn: #eebb63; --warn-soft: #392c12;
+  --bad: #ff9289; --bad-soft: #3c1b1a; --idle: #94adb5; --idle-soft: #1f2e33; color-scheme: dark } }
+:root[data-palette="ocean"][data-theme="dark"] {
+  --bg: #0e171b; --surface: #162227; --line: #2f4148; --fg: #e3eef1; --muted: #94adb5;
+  --accent: #5fd0d8; --accent-soft: #133a3f;
+  --ok: #74d6a4; --ok-soft: #15332a; --warn: #eebb63; --warn-soft: #392c12;
+  --bad: #ff9289; --bad-soft: #3c1b1a; --idle: #94adb5; --idle-soft: #1f2e33; color-scheme: dark }
+
+/* Contrast: the strongest text and lines, for bright rooms */
+:root[data-palette="contrast"] {
+  --bg: #fbfbfb; --surface: #ececec; --line: #6b6b6b; --fg: #000000; --muted: #333333;
+  --accent: #1f1fa8; --accent-soft: #e3e3fb;
+  --ok: #0b5a32; --ok-soft: #dbefe3; --warn: #6b3d00; --warn-soft: #f7e6c4;
+  --bad: #8f1a14; --bad-soft: #f8dcd9; --idle: #333333; --idle-soft: #e4e4e4; color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root[data-palette="contrast"]:not([data-theme="light"]) {
+  --bg: #000000; --surface: #141414; --line: #8a8a8a; --fg: #ffffff; --muted: #d0d0d0;
+  --accent: #b8b6ff; --accent-soft: #1d1d4a;
+  --ok: #82e6b0; --ok-soft: #0f2c1e; --warn: #ffcb70; --warn-soft: #33260a;
+  --bad: #ffa59c; --bad-soft: #3a1512; --idle: #d0d0d0; --idle-soft: #222222; color-scheme: dark } }
+:root[data-palette="contrast"][data-theme="dark"] {
+  --bg: #000000; --surface: #141414; --line: #8a8a8a; --fg: #ffffff; --muted: #d0d0d0;
+  --accent: #b8b6ff; --accent-soft: #1d1d4a;
+  --ok: #82e6b0; --ok-soft: #0f2c1e; --warn: #ffcb70; --warn-soft: #33260a;
+  --bad: #ffa59c; --bad-soft: #3a1512; --idle: #d0d0d0; --idle-soft: #222222; color-scheme: dark }
 
 body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; line-height: 1.5;
   padding-block: 20px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
@@ -165,8 +226,16 @@ a { color: var(--accent); overflow-wrap: anywhere; }
             <input class="line" id="titleInput" type="text" maxlength="90" aria-label="New board title">
             <div class="row"><button class="primary" type="submit">Send to Claude</button><button type="button" id="titleCancel">Cancel</button></div>
           </form>
+          <button id="clocksOpen" hidden>Countdowns</button>
+          <form class="stack" id="clocksForm" hidden>
+            <input class="line" id="clocksInput" type="text" maxlength="200" aria-label="Countdowns" placeholder="daily update 20, smoke 22">
+            <div class="hint">A name and an hour for each, separated by commas. The hour is UTC, 0 to 23. At most four. An empty line removes them.</div>
+            <div class="row"><button class="primary" type="submit">Send to Claude</button><button type="button" id="clocksCancel">Cancel</button></div>
+          </form>
           <div class="sub">Theme</div>
           <div class="opts" id="themeOpts"><button class="opt" data-theme-choice="light">Light</button><button class="opt" data-theme-choice="dark">Dark</button><button class="opt" data-theme-choice="system">System</button></div>
+          <div class="sub">Colours</div>
+          <div class="opts" id="paletteOpts"><button class="opt" data-palette-choice="slate">Slate</button><button class="opt" data-palette-choice="paper">Paper</button><button class="opt" data-palette-choice="ocean">Ocean</button><button class="opt" data-palette-choice="contrast">Contrast</button></div>
           <div class="hint" id="menuHint"></div>
         </div>
       </div>
@@ -475,11 +544,9 @@ function updatesFace(s, f) {
   for (const [k, v] of [["Running", s.running], ["Blocked on", s.blocked], ["Next", s.next]]) if (v) kv.append(el("dt", null, k), el("dd", null, v));
   if (kv.children.length) face.append(kv);
   if (Array.isArray(s.blocks) && s.blocks.length) face.append(renderBlocks(s.blocks, { stream: s.id }));
-  const yours = f.mine.filter(i => i.askedBy === "you").sort((a, b) => (a.order || 0) - (b.order || 0));
-  if (yours.length) {
-    face.append(el("div", "sub", "Your notes on this stream"));
-    for (const q of yours) { const c = el("div", "stack"); c.append(said("You", q.reply || q.title || "")); c.append(q.answer ? said("Claude", q.answer, "claude") : el("span", "wait", "Sent, waiting for Claude.")); face.append(c); }
-  }
+  // The person's notes and Claude's answers are in the transcript. Here only a line while Claude has not read a note.
+  const waitingNotes = f.mine.filter(i => i.askedBy === "you" && unseen(i)).length;
+  if (waitingNotes) face.append(el("div", "wait", waitingNotes + (waitingNotes === 1 ? " note" : " notes") + " sent, waiting for Claude."));
   const dk = "ask:" + s.id;
   const ask = el("textarea"); ask.id = "ask-" + s.id; ask.placeholder = "Write to Claude about this stream: a question, a decision, a correction"; ask.setAttribute("aria-label", "Note on " + (s.title || s.id));
   ask.value = (drafts[dk] && drafts[dk].reply) || ""; ask.addEventListener("input", () => { drafts[dk] = { reply: ask.value }; });
@@ -729,17 +796,19 @@ document.getElementById("alerts").addEventListener("click", () => {
 });
 document.addEventListener("click", () => { if (alerts.on) armSound(); });
 
-// Settings menu. "Snapshot now" and "Change title" send a request to Claude the same way as the tell button: a
-// comment sent to Claude, whose text starts with "Board request:". The theme is this viewer's own choice.
+// Settings menu. "Snapshot now", "Change title" and "Countdowns" send a request to Claude the same way as the tell
+// button: a comment sent to Claude, whose text starts with "Board request:". The theme and the colours are this
+// viewer's own choice.
 const menu = document.getElementById("menu"), cog = document.getElementById("cog"), menuHint = document.getElementById("menuHint");
 const titleForm = document.getElementById("titleForm"), titleInput = document.getElementById("titleInput");
 const snapNow = document.getElementById("snapNow"), titleOpen = document.getElementById("titleOpen");
+const clocksOpen = document.getElementById("clocksOpen"), clocksForm = document.getElementById("clocksForm"), clocksInput = document.getElementById("clocksInput");
 function showMenu(open) {
   menu.hidden = !open; cog.setAttribute("aria-expanded", String(open));
-  // The two requests show only to a viewer who can send to Claude, like the tell button.
+  // The requests show only to a viewer who can send to Claude, like the tell button.
   const canSend = !!state.comments && state.canTell === "available";
-  snapNow.hidden = !canSend; titleOpen.hidden = !canSend;
-  if (!open || !canSend) titleForm.hidden = true;
+  snapNow.hidden = !canSend; titleOpen.hidden = !canSend; clocksOpen.hidden = !canSend;
+  if (!open || !canSend) { titleForm.hidden = true; clocksForm.hidden = true; }
   if (!open) menuHint.textContent = "";
 }
 cog.addEventListener("click", () => showMenu(menu.hidden));
@@ -765,7 +834,7 @@ snapNow.addEventListener("click", (ev) => {
   requestFromClaude("Board request: snapshot. Write the snapshot files now.", "/board snapshot", ev.currentTarget);
 });
 titleOpen.addEventListener("click", () => {
-  titleForm.hidden = !titleForm.hidden; menuHint.textContent = "";
+  titleForm.hidden = !titleForm.hidden; clocksForm.hidden = true; menuHint.textContent = "";
   if (!titleForm.hidden) { titleInput.value = boardTitle(); titleInput.focus(); titleInput.select(); }
 });
 document.getElementById("titleCancel").addEventListener("click", () => { titleForm.hidden = true; });
@@ -774,6 +843,21 @@ titleForm.addEventListener("submit", async (ev) => {
   const name = titleInput.value.trim(); if (!name) return;
   const sent = await requestFromClaude("Board request: change the title to: " + name, "/board title " + name, titleForm.querySelector("button[type=submit]"));
   if (sent) titleForm.hidden = true;
+});
+// The countdowns as one line, for example "daily update 20, smoke 22". The page writes nothing: Claude sets them.
+function clocksLine() {
+  return (boardMeta().clocks || []).slice(0, 4).filter(k => k && typeof k.utcHour === "number").map(k => String(k.label || "") + " " + k.utcHour).join(", ");
+}
+clocksOpen.addEventListener("click", () => {
+  clocksForm.hidden = !clocksForm.hidden; titleForm.hidden = true; menuHint.textContent = "";
+  if (!clocksForm.hidden) { clocksInput.value = clocksLine(); clocksInput.focus(); clocksInput.select(); }
+});
+document.getElementById("clocksCancel").addEventListener("click", () => { clocksForm.hidden = true; });
+clocksForm.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const line = clocksInput.value.trim();
+  const sent = await requestFromClaude("Board request: set the countdowns to: " + line, line ? "/board countdowns " + line : "/board countdowns", clocksForm.querySelector("button[type=submit]"));
+  if (sent) clocksForm.hidden = true;
 });
 
 // Theme: light, dark, or system (follow the device). Kept per viewer in this browser.
@@ -789,6 +873,24 @@ document.getElementById("themeOpts").addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-theme-choice]"); if (!b) return;
   themeChoice = b.dataset.themeChoice; applyTheme(themeChoice);
   try { localStorage.setItem("board-theme", themeChoice); } catch (e) {}
+});
+
+// Colours: Slate (the default, no attribute on the root), Paper, Ocean or Contrast. Each palette follows the theme
+// above. Kept per viewer in this browser. An unknown stored value falls back to Slate.
+const PALETTES = ["slate", "paper", "ocean", "contrast"];
+function applyPalette(choice) {
+  if (!PALETTES.includes(choice)) choice = "slate";
+  if (choice === "slate") delete document.documentElement.dataset.palette;
+  else document.documentElement.dataset.palette = choice;
+  for (const b of document.querySelectorAll("[data-palette-choice]")) b.setAttribute("aria-pressed", String(b.dataset.paletteChoice === choice));
+}
+let paletteChoice = "slate";
+try { paletteChoice = localStorage.getItem("board-palette") || "slate"; } catch (e) {}
+applyPalette(paletteChoice);
+document.getElementById("paletteOpts").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-palette-choice]"); if (!b) return;
+  paletteChoice = b.dataset.paletteChoice; applyPalette(paletteChoice);
+  try { localStorage.setItem("board-palette", paletteChoice); } catch (e) {}
 });
 
 const newForm = document.getElementById("newForm");

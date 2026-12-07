@@ -21,13 +21,16 @@ Usage: python3 board.py [--project <folder>] <command> ...
   snapshot                      writes open.md, archived.md and snapshot.json into .claude/board/
   restore <snapshot.json>       loads a snapshot into a board that has no cards and no items
 
-The project folder defaults to the current folder. Every command starts the server when it is not running.
+The project folder defaults to the current folder. Every command starts the server when it is not running, and
+restarts it when it runs an older version of the plugin.
 """
 
 import argparse
+import fcntl
 import http.client
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -36,9 +39,12 @@ from pathlib import Path
 from urllib.parse import quote
 
 import snapshot
+from board_server import plugin_version
 
 HERE = Path(__file__).resolve().parent
 STREAM_TIMEOUT = 30       # seconds without a line from the server, pings included, before the waiter reconnects
+NAME_TAKEN_SECONDS = 15   # a dead session's waiter holds its name until the server's next ping, up to 10 s
+STOP_SECONDS = 5
 STALE_AFTER = timedelta(hours=24)
 BLOCK_LINES_MAX = 30
 STATUS_LINES_MAX = 40
@@ -67,18 +73,70 @@ def request(server, method, path, body=None, timeout=30):
     return response.status, answer
 
 
-def answers(server):
+def ping(server):
+    """The server's answer to a ping, or None when it does not answer."""
     try:
-        return request(server, "GET", "/api/ping", timeout=2)[0] == 200
+        status, answer = request(server, "GET", "/api/ping", timeout=2)
     except (OSError, ValueError, http.client.HTTPException):
+        return None
+    return answer if status == 200 else None
+
+
+def version_tuple(text):
+    try:
+        return tuple(int(part) for part in text.split("."))
+    except (AttributeError, ValueError):
+        return None
+
+
+def older_than_plugin(ping_answer):
+    """True when the running server's version is below this plugin's. A ping with no version comes from a server
+    older than versions in the ping. An unreadable version on either side counts as not older."""
+    mine = version_tuple(plugin_version())
+    if mine is None:
         return False
+    if "version" not in ping_answer:
+        return True
+    theirs = version_tuple(ping_answer["version"])
+    return theirs is not None and theirs < mine
+
+
+def lock_free(project):
+    with open(board_dir(project) / "server.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        return True
+
+
+def stop_server(project, server):
+    """Stops a server that has just answered the ping, and waits until it no longer answers and its lock is free.
+    Another command may replace the server in the meantime: a server that answers and is not older ends the wait."""
+    try:
+        os.kill(server["pid"], signal.SIGTERM)
+    except ProcessLookupError:
+        pass  # it ended between the ping and now
+    for _ in range(STOP_SECONDS * 10):
+        time.sleep(0.1)
+        answer = ping(server)
+        if answer is not None and not older_than_plugin(answer):
+            return
+        if answer is None and lock_free(project):
+            return
+    sys.exit("The old board server (pid " + str(server["pid"]) + ") did not stop within " + str(STOP_SECONDS) + " seconds. Stop it and run the command again.")
 
 
 def connect(project):
-    """The running server's port and token. Starts the server when none answers."""
+    """The running server's port and token. Starts the server when none answers, and replaces a running server
+    older than this plugin."""
     server = read_server_file(project)
-    if server and answers(server):
+    running = ping(server) if server else None
+    if running is not None and not older_than_plugin(running):
         return server
+    if running is not None:
+        stop_server(project, server)
     board_dir(project).mkdir(parents=True, exist_ok=True)
     log = open(board_dir(project) / "server.log", "a")
     subprocess.Popen([sys.executable, str(HERE / "board_server.py"), "--project", str(project)],
@@ -86,7 +144,10 @@ def connect(project):
     for _ in range(50):
         time.sleep(0.1)
         server = read_server_file(project)
-        if server and answers(server):
+        started = ping(server) if server else None
+        if started is not None:
+            if running is not None:
+                print("Restarted the board server: version " + str(running.get("version", "0.8.0 or older")) + " to " + str(started.get("version", "0.8.0 or older")) + ".", file=sys.stderr)
             return server
     sys.exit("The board server did not start. See " + str(board_dir(project) / "server.log"))
 
@@ -214,12 +275,19 @@ def waiting_replies(board, session, home):
     return sorted(found, key=lambda pair: str(pair[1].get("repliedAt") or ""))
 
 
+class NameTaken(Exception):
+    """The server refused the stream: a waiter under the same session name already listens."""
+
+
 def wait_once(server, session, home, processes):
     """Follows the event stream. Returns (board, replies, item versions) when replies wait, or None when the session
     is gone."""
     connection = http.client.HTTPConnection("127.0.0.1", server["port"], timeout=STREAM_TIMEOUT)
     connection.request("GET", "/events?role=waiter&session=" + quote(session, safe="") + "&token=" + quote(server["token"], safe=""))
     response = connection.getresponse()
+    if response.status == 409:
+        connection.close()
+        raise NameTaken()
     if response.status != 200:
         raise ConnectionError("the board server refused the stream: " + str(response.status))
     board, versions = {}, {}
@@ -242,11 +310,23 @@ def wait_once(server, session, home, processes):
 def wait(project, session):
     home = pointer(project).get("session")
     processes = watched_processes()
+    refused_since = None
     while True:
         server = connect(project)
         try:
             result = wait_once(server, session, home, processes)
+        except NameTaken:
+            refused_since = refused_since or time.monotonic()
+            if not alive(processes):
+                result = None
+            elif time.monotonic() - refused_since > NAME_TAKEN_SECONDS:
+                print("A session named " + session + " already listens on this board. Start this session under its own name: work on the board as <name>.")
+                sys.exit(3)
+            else:
+                time.sleep(1)
+                continue
         except (OSError, http.client.HTTPException):
+            refused_since = None
             if not alive(processes):
                 result = None
             else:

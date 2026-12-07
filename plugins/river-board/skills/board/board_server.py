@@ -9,7 +9,8 @@ free, and an open page reconnects by itself. Every document is one file, <projec
 {"id", "data", "version"}. The server is the only writer. A write with a stale `if_version` is refused.
 
 The page and board.py read the documents over HTTP and get every change on one event stream. The server ends by
-itself after the idle time with no page open and no waiter connected. board.py starts it when it is not running.
+itself after the idle time with no page open and no waiter connected. board.py starts it when it is not running,
+and replaces it, with SIGTERM, when the running server reports a version older than the plugin's.
 """
 
 import argparse
@@ -19,6 +20,7 @@ import json
 import os
 import queue
 import secrets
+import signal
 import string
 import sys
 import threading
@@ -130,6 +132,15 @@ def merge(base, patch):
 
 def event_text(name, payload):
     return "event: " + name + "\ndata: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+
+
+def plugin_version():
+    """The plugin's version from .claude-plugin/plugin.json, two folders above this skill's folder, or None."""
+    try:
+        manifest = Path(__file__).resolve().parents[2] / ".claude-plugin" / "plugin.json"
+        return json.loads(manifest.read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 class Store:
@@ -254,8 +265,12 @@ class Store:
     # Event streams. A new stream gets every collection first, then each change as it happens.
 
     def open_stream(self, role, session):
+        """Refuses a waiter whose session name already listens. The check and the registration share one lock hold,
+        so two waiters that connect at once cannot both get in."""
         stream = queue.Queue()
         with self.lock:
+            if role == "waiter" and session in self.waiting_sessions():
+                raise Refused(409, "a session named " + json.dumps(session) + " already listens on this board")
             for name in COLLECTIONS:
                 stream.put(event_text("docs", {"collection": name, "docs": self.listing(name)}))
             self.streams.append((role, session, stream))
@@ -338,7 +353,8 @@ class Handler(BaseHTTPRequestHandler):
             role = "waiter" if query.get("role") == ["waiter"] else "page"
             self.send_events(role, query.get("session", [""])[0])
         elif url.path == "/api/ping":
-            self.send_json(200, {"pages": store.count("page"), "waiters": store.count("waiter"), "sessions": store.waiting_sessions()})
+            self.send_json(200, {"pages": store.count("page"), "waiters": store.count("waiter"), "sessions": store.waiting_sessions(),
+                                 "version": self.server.version})
         elif len(parts) == 3 and parts[:2] == ["api", "docs"] and parts[2] in COLLECTIONS:
             self.send_json(200, {"docs": store.listing(parts[2])})
         elif len(parts) == 4 and parts[:2] == ["api", "docs"] and parts[2] in COLLECTIONS:
@@ -450,6 +466,13 @@ def stop_when_idle(server, store, idle_seconds):
             return
 
 
+def stop_between_writes(store):
+    """The SIGTERM handler. It takes the store's lock and never gives it back, so a stop never lands in the middle of
+    a write. os._exit ends the process at once, before another thread could take the lock."""
+    store.lock.acquire()
+    os._exit(0)
+
+
 def main():
     parser = argparse.ArgumentParser(description="The board's local server.")
     parser.add_argument("--project", required=True)
@@ -473,6 +496,8 @@ def main():
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)  # the old port is taken: any free one
     server.store = Store(board_dir / "data", board_dir.parent / "board.json")
     server.token = token or secrets.token_urlsafe(32)
+    server.version = plugin_version()
+    signal.signal(signal.SIGTERM, lambda signum, frame: stop_between_writes(server.store))
     write_server_file(server_file, server.server_port, server.token)
     threading.Thread(target=stop_when_idle, args=(server, server.store, args.idle_seconds), daemon=True).start()
     server.serve_forever()

@@ -14,7 +14,8 @@ project, on 127.0.0.1 only. Each document is a file, `.claude/board/data/<collec
 folder, holding `{id, data, version}`. The server is the only writer, so a page write and a session write never
 overwrite each other. The person never starts or stops the server: it ends by itself after 30 minutes with no page
 open and no waiter, and the next `board.py` command starts it again. A new server keeps the last one's address
-and token, so an open page reconnects by itself.
+and token, so an open page reconnects by itself. After a plugin update, the next `board.py` command of the
+updated plugin restarts a server that runs an older version, and the page reconnects the same way.
 
 The session reads and writes through `board.py` in this skill's folder. Run it from the project folder as
 `python3 <this skill's folder>/board.py <command>`. The session may also read the data files directly, but never
@@ -93,6 +94,8 @@ folder as a background command (the Bash tool with `run_in_background`). `<name>
 - Run one waiter per session at a time. Only the main session runs it, not a subagent.
 - It ends with exit code 2 and says so when the session's process is gone. If it ends with any other error, say so
   once in the chat and start it again.
+- It ends with exit code 3 when another session's waiter already listens under the same name. Say so in the chat,
+  do not start the waiter again under that name, and ask the person for this session's name.
 - The page's header says "Claude is listening" while the home session's waiter is connected, and "Claude reads
   replies at its next turn" otherwise. A card with an `owner` says the same for that owner's session. Never say you
   are listening unless your waiter runs.
@@ -332,7 +335,8 @@ Several sessions may work behind one board, each on its own cards.
   started with no such name is the home session.
 - A card with `owner` belongs to the session of that name. A card with no `owner` belongs to the home session. A
   session that opens a card while other sessions share the board writes its name as `owner`.
-- Each session runs its own waiter with its own name, and it wakes only for replies on that session's cards.
+- Each session runs its own waiter with its own name, and it wakes only for replies on that session's cards. The
+  server refuses a second waiter under a name that already listens.
 - A session acts only on replies, notes and items on the cards it owns, and runs "Before a report" only on those.
   It leaves the other cards as they are, with no `seenAt` stamp, so their owner still sees the replies as new.
 - A card whose owner is not running is handled by nobody. Its replies wait until the home session takes the card

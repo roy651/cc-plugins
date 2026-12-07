@@ -28,6 +28,7 @@ CLI = SKILL / "board.py"
 PAGE = SKILL / "board.html"
 COLLECTIONS = ["meta", "streams", "items", "talk", "log", "reads", "pins"]
 NODE = shutil.which("node")
+PLUGIN_VERSION = json.loads((SKILL.parent.parent / ".claude-plugin" / "plugin.json").read_text())["version"]
 sys.path.insert(0, str(SKILL))
 import board  # noqa: E402
 
@@ -67,8 +68,8 @@ class BoardTest(unittest.TestCase):
                 process.kill()
                 process.wait()
 
-    def start_server(self, *extra):
-        process = subprocess.Popen([sys.executable, str(SERVER), "--project", str(self.project), *extra])
+    def start_server(self, *extra, server=SERVER):
+        process = subprocess.Popen([sys.executable, str(server), "--project", str(self.project), *extra])
         self.processes.append(process)
         server_file = self.project / ".claude" / "board" / "server.json"
 
@@ -80,6 +81,25 @@ class BoardTest(unittest.TestCase):
         self.assertTrue(wait_until(written_by_this_server, 5), "the server wrote no server.json")
         self.info = json.loads(server_file.read_text())
         return process
+
+    def skill_copy(self, version):
+        """The server of a copy of the skill folder under its own plugin.json, so that it reports another version."""
+        root = Path(tempfile.mkdtemp(prefix="board-plugin-"))
+        shutil.copytree(SKILL, root / "skills" / "board", ignore=shutil.ignore_patterns("__pycache__"))
+        (root / ".claude-plugin").mkdir()
+        (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"version": version}))
+        return root / "skills" / "board" / "board_server.py"
+
+    def adopt_server(self):
+        """Reads server.json again after board.py started a server of its own, and stops that server at the end."""
+        self.info = json.loads((self.project / ".claude" / "board" / "server.json").read_text())
+
+        def stop(pid=self.info["pid"]):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        self.addCleanup(stop)
 
     def call(self, method, path, body=None, token=None, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.info["port"], timeout=10)
@@ -108,11 +128,11 @@ class BoardTest(unittest.TestCase):
     def cli(self, *args, timeout=30):
         return subprocess.run([sys.executable, str(CLI), "--project", str(self.project), *args], capture_output=True, text=True, timeout=timeout)
 
-    def open_stream(self, role):
+    def open_stream(self, role, session=""):
         """An event stream read on a thread. Returns the list the events land in, and the socket (shut it down to
         close the stream: a plain close waits for the reading thread)."""
         connection = socket.create_connection(("127.0.0.1", self.info["port"]), timeout=30)
-        connection.sendall(("GET /events?role=" + role + "&token=" + quote(self.info["token"], safe="") + " HTTP/1.1\r\nHost: 127.0.0.1:" + str(self.info["port"]) + "\r\n\r\n").encode())
+        connection.sendall(("GET /events?role=" + role + "&session=" + quote(session, safe="") + "&token=" + quote(self.info["token"], safe="") + " HTTP/1.1\r\nHost: 127.0.0.1:" + str(self.info["port"]) + "\r\n\r\n").encode())
         lines = connection.makefile("rb")
         self.assertIn(b" 200 ", lines.readline())
         events = []
@@ -266,6 +286,28 @@ class ServerTest(BoardTest):
         self.assertTrue(wait_until(lambda: any(name == "listening" and payload.get("sessions") == ["other"] for name, payload in events), 5), str(events[-1:]))
         self.assertEqual([p for n, p in events if n == "listening"][-1]["home"], "home")
         connection.shutdown(socket.SHUT_RDWR)
+
+    def test_ping_carries_the_plugin_version(self):
+        self.start_server()
+        self.assertEqual(self.call("GET", "/api/ping")[1]["version"], PLUGIN_VERSION)
+
+    def test_second_waiter_under_a_taken_name_refused(self):
+        self.start_server()
+        first_events, first = self.open_stream("waiter", "home")
+        status, answer = self.call("GET", "/events?role=waiter&session=home")
+        self.assertEqual(status, 409)
+        self.assertIn("already listens", answer["error"])
+        other_events, other = self.open_stream("waiter", "other")
+        nameless_events, nameless = self.open_stream("waiter", "")
+        self.assertEqual(self.call("GET", "/events?role=waiter&session=")[0], 409)
+        page_events, page = self.open_stream("page")
+        self.assertEqual(self.call("GET", "/api/ping")[1]["sessions"], ["", "home", "other"])
+
+        first.shutdown(socket.SHUT_RDWR)
+        self.assertTrue(wait_until(lambda: "home" not in self.call("GET", "/api/ping")[1]["sessions"], 5), "the first waiter still counts")
+        again_events, again = self.open_stream("waiter", "home")
+        for connection in (other, nameless, page, again):
+            connection.shutdown(socket.SHUT_RDWR)
 
     def test_one_server_per_project(self):
         self.start_server()
@@ -425,6 +467,73 @@ class CliTest(BoardTest):
             except ProcessLookupError:
                 return True
         self.assertTrue(wait_until(gone, 20, step=0.5), "the waiter outlived the shell that started it")
+
+    def test_older_server_is_restarted(self):
+        old = self.start_server(server=self.skill_copy("0.1.0"))
+        before = dict(self.info)
+        self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Written before the restart"}})
+        result = self.cli("get", "meta", "board")
+        self.adopt_server()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Restarted the board server: version 0.1.0 to " + PLUGIN_VERSION + ".", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["data"]["title"], "Written before the restart")
+        self.assertEqual(old.wait(timeout=5), 0, "the old server did not end through its SIGTERM handler")
+        self.assertNotEqual(self.info["pid"], before["pid"])
+        self.assertEqual((self.info["port"], self.info["token"]), (before["port"], before["token"]))
+        self.assertEqual(self.call("GET", "/api/ping")[1]["version"], PLUGIN_VERSION)
+
+    def test_stop_ends_when_another_command_replaced_the_server(self):
+        # Two commands meet an older server at once. The slower one finds the new server on the same address, and
+        # the pid it asked to stop is gone.
+        self.start_server()
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        started = time.monotonic()
+        board.stop_server(self.project, dict(self.info, pid=ended.pid))
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_newer_server_is_kept(self):
+        newer = self.start_server(server=self.skill_copy("99.0.0"))
+        result = self.cli("list", "meta")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Restarted", result.stderr)
+        self.assertEqual(json.loads((self.project / ".claude/board/server.json").read_text())["pid"], newer.pid)
+        self.assertIsNone(newer.poll())
+        self.assertEqual(self.call("GET", "/api/ping")[1]["version"], "99.0.0")
+
+    def test_second_waiter_under_a_taken_name_exits_3(self):
+        self.start_server()
+        first = subprocess.Popen([sys.executable, str(CLI), "--project", str(self.project), "wait", "--session", "home"], stdout=subprocess.PIPE, text=True)
+        self.processes.append(first)
+        self.assertTrue(wait_until(lambda: self.call("GET", "/api/ping")[1]["waiters"] == 1, 5), "the first waiter did not connect")
+        started = time.monotonic()
+        second = self.cli("wait", "--session", "home", timeout=40)
+        elapsed = time.monotonic() - started
+        self.assertEqual(second.returncode, 3, second.stderr)
+        self.assertIn("A session named home already listens on this board. Start this session under its own name: work on the board as <name>.", second.stdout)
+        self.assertTrue(15 <= elapsed < 20, "the second waiter took " + str(elapsed) + " s")
+        self.assertIsNone(first.poll(), "the first waiter ended")
+        self.assertEqual(self.call("GET", "/api/ping")[1]["sessions"], ["home"])
+
+    def test_waiter_follows_a_restart(self):
+        # The waiter runs the older copy's board.py, as one started before a plugin update does. It reconnects to the
+        # newer server and leaves it running.
+        older_server = self.skill_copy("0.1.0")
+        self.start_server(server=older_server)
+        self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test"}},
+                   {"op": "set", "collection": "streams", "doc_id": "mine", "data": {"no": 1, "title": "Mine"}})
+        waiter = subprocess.Popen([sys.executable, str(older_server.with_name("board.py")), "--project", str(self.project), "wait", "--session", "home"], stdout=subprocess.PIPE, text=True)
+        self.processes.append(waiter)
+        self.assertTrue(wait_until(lambda: self.call("GET", "/api/ping")[1]["waiters"] == 1, 5), "the waiter did not connect")
+        result = self.cli("list", "meta")
+        self.adopt_server()
+        self.assertIn("Restarted the board server", result.stderr)
+        self.assertTrue(wait_until(lambda: self.call("GET", "/api/ping")[1]["waiters"] == 1, 10), "the waiter did not reconnect to the new server")
+        self.assertEqual(self.call("GET", "/api/ping")[1]["version"], PLUGIN_VERSION)
+        self.write({"op": "set", "collection": "items", "doc_id": "i1", "data": {"stream": "mine", "status": "answered", "reply": "go", "repliedAt": "2026-12-07T10:00:00Z"}})
+        output, _ = waiter.communicate(timeout=10)
+        self.assertEqual(waiter.returncode, 0)
+        self.assertIn('"item": "i1"', output)
 
     def test_new_card_status_check_snapshot(self):
         self.start_server()

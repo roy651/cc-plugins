@@ -41,11 +41,13 @@ The page is served from your machine by a small server, one per project, on 127.
 transcript line is a file under `.claude/board/data/` in the project folder. The server is the only writer, so
 what you type and what Claude writes never overwrite each other. Claude reads and writes through `board.py`, a
 command line over the server. After `/board`, Claude runs `board.py wait` in the background: it ends, and wakes
-the session, when a reply waits on one of that session's cards.
+the session, when a reply waits on one of that session's cards. Each session waits under its own name: the server
+refuses a second waiter under a name that already listens.
 
 You never start or stop the server. `/board` starts it and opens the page once. It ends by itself after 30
 minutes with no page open and no waiter. A new server keeps the last one's address, so an open page reconnects by
-itself. It refuses requests from any other web page on your machine.
+itself. After a plugin update, the next `board.py` command of the updated plugin restarts a server older than it, and the page
+reconnects the same way. It refuses requests from any other web page on your machine.
 
 ## Requirements
 

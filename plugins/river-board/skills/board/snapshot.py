@@ -1,20 +1,11 @@
-"""Write a board snapshot (open.md, archived.md and a lossless snapshot.json), or plan a restore from one.
+"""Write a board snapshot (open.md, archived.md and a lossless snapshot.json) from a board read off claude.ai.
 
 Usage:
   python3 snapshot.py <read_dir> <board_dir> <board_url>
-  python3 snapshot.py restore-plan [--missing-only] <snapshot.json> <target_read_dir> <plan_dir>
 
-<read_dir> and <target_read_dir> hold a board's documents as ArtifactData saves them with `out_dir`:
-<collection>/<doc_id>.json, one file per document, its fields only. snapshot.json keeps every document as
-{"id", "data"}, data exactly as read.
-
-restore-plan writes nothing to any board. It refuses unless the target board's `streams` and `items` were read and
-are both empty. Then it writes each document's data to <plan_dir>/<collection>/<doc_id>.json and prints, per
-collection, one ArtifactData batch entry per document. The session sends those entries itself, in batches.
-
---missing-only finishes a restore of the same snapshot that stopped part way. It needs every collection of the
-target read, refuses a target that holds a card or item the snapshot does not have, and lists only the documents
-the target lacks.
+<read_dir> holds a board's documents as ArtifactData saves them with `out_dir`: <collection>/<doc_id>.json, one file
+per document, its fields only. snapshot.json keeps every document as {"id", "data"}, data exactly as read. The skill
+uses this only to move a claude.ai board to a local one. board.py imports the md writer and the snapshot check.
 """
 
 import json
@@ -24,7 +15,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 COLLECTIONS = ["meta", "streams", "items", "talk", "log", "reads", "pins"]
-BATCH_LIMIT = 50
 # A document id as the board's database accepts it: one path segment, never "." or "..".
 DOC_ID = re.compile(r"^(?!\.\.?$)[A-Za-z0-9_\-.~:@+]{1,200}$")
 
@@ -133,13 +123,6 @@ def write_md(path, heading, streams, items, talk):
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def read_documents(folder):
-    """The documents saved in one collection folder, by id. None when the folder was never made."""
-    if not folder.is_dir():
-        return None
-    return {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in sorted(folder.glob("*.json"))}
-
-
 def check_snapshot(snapshot_path, snapshot):
     """Stop with a clear message unless the snapshot is one this plugin wrote and every id can be written back."""
     collections = snapshot.get("collections") if isinstance(snapshot, dict) else None
@@ -147,68 +130,20 @@ def check_snapshot(snapshot_path, snapshot):
         sys.exit("Not a board snapshot: " + str(snapshot_path) + " has no 'collections'.")
     unknown = [name for name in collections if name not in COLLECTIONS]
     if unknown:
-        sys.exit("Refusing to plan a restore: the snapshot has collections this plugin does not know: " + ", ".join(unknown) + ".")
+        sys.exit("Refusing to restore: the snapshot has collections this plugin does not know: " + ", ".join(unknown) + ".")
     for name in ["streams", "items"]:
         if not isinstance(collections.get(name), list):
-            sys.exit("Refusing to plan a restore: the snapshot's '" + name + "' is missing or not a list.")
+            sys.exit("Refusing to restore: the snapshot's '" + name + "' is missing or not a list.")
     for name, docs in collections.items():
         if not isinstance(docs, list):
-            sys.exit("Refusing to plan a restore: the snapshot's '" + name + "' is not a list.")
+            sys.exit("Refusing to restore: the snapshot's '" + name + "' is not a list.")
         for doc in docs:
             if not isinstance(doc, dict) or not isinstance(doc.get("data"), dict) or not DOC_ID.match(str(doc.get("id", ""))):
-                sys.exit("Refusing to plan a restore: '" + name + "' has a document with a missing or bad id (an id is one segment, no '/'): " + json.dumps(doc.get("id") if isinstance(doc, dict) else doc) + ".")
+                sys.exit("Refusing to restore: '" + name + "' has a document with a missing or bad id (an id is one segment, no '/'): " + json.dumps(doc.get("id") if isinstance(doc, dict) else doc) + ".")
     return collections
 
 
-def restore_plan(snapshot_path, target_dir, plan_dir, missing_only):
-    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    collections = check_snapshot(snapshot_path, snapshot)
-    plan_dir = plan_dir.resolve()
-
-    target = {name: read_documents(target_dir / name) for name in COLLECTIONS}
-    needed = COLLECTIONS if missing_only else ["streams", "items"]
-    for name in needed:
-        if target[name] is None:
-            sys.exit("Refusing to plan a restore: the target board's '" + name + "' was not read. List it into " + str(target_dir / name) + " first, and create the folder empty if it has no documents.")
-    if missing_only:
-        # Finish only a restore of this same snapshot: every card and item on the target must come from it.
-        for name in ["streams", "items"]:
-            foreign = sorted(set(target[name]) - {doc["id"] for doc in collections[name]})
-            if foreign:
-                sys.exit("Refusing to plan a restore: the target board has " + name + " that are not in this snapshot (" + ", ".join(foreign) + "). --missing-only only finishes a restore of the same snapshot.")
-    elif target["streams"] or target["items"]:
-        # Restore only into an empty board, so no card or item the person has is overwritten.
-        sys.exit("Refusing to plan a restore: the target board is not empty (streams " + str(len(target["streams"])) + ", items " + str(len(target["items"])) + "). Restore only into a new board that has no cards and no items.")
-
-    names = [n for n in COLLECTIONS if n in collections]
-    print("Restore plan from " + str(snapshot_path) + ": board '" + str(snapshot.get("title", "")) + "', taken " + str(snapshot.get("takenAt", "")) + (", only the documents the target lacks." if missing_only else "."))
-    total = 0
-    for name in names:
-        existing = target.get(name) or {}
-        docs = [doc for doc in collections[name] if not (missing_only and doc["id"] in existing)]
-        print(name + ": " + str(len(docs)) + " document" + ("" if len(docs) == 1 else "s"))
-        folder = plan_dir / name
-        folder.mkdir(parents=True, exist_ok=True)
-        for doc in docs:
-            data_file = folder / (doc["id"] + ".json")
-            data_file.write_text(json.dumps(doc["data"], indent=2, ensure_ascii=False), encoding="utf-8")
-            entry = {"op": "set", "collection": name, "doc_id": doc["id"], "file_path": str(data_file)}
-            if doc["id"] in existing:
-                # The new board already has this document (its first meta or log line): the write needs its version.
-                entry["exists"] = True
-            print(json.dumps(entry, ensure_ascii=False))
-        total += len(docs)
-    batches = (total + BATCH_LIMIT - 1) // BATCH_LIMIT
-    print("Total: " + str(total) + " documents, " + str(batches) + " batch" + ("" if batches == 1 else "es") + " of at most " + str(BATCH_LIMIT) + ".")
-
-
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] == "restore-plan":
-        args = sys.argv[2:]
-        missing_only = "--missing-only" in args
-        args = [a for a in args if a != "--missing-only"]
-        restore_plan(Path(args[0]), Path(args[1]), Path(args[2]), missing_only)
-        return
     read_dir, board_dir, url = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
     collections = read_collections(read_dir)
     meta = next((m for m in flat(collections["meta"]) if m["id"] == "board"), {})

@@ -1,7 +1,7 @@
 {
   "name": "river-board",
-  "version": "0.7.0",
-  "description": "A live management board for work that runs in several streams: one card per stream, the items that need you, your replies, a transcript per stream and a log, on a private page beside the session.",
+  "version": "0.8.0",
+  "description": "A live management board for work that runs in several streams: one card per stream, the items that need you, your replies, a transcript per stream and a log, on a local page beside the session.",
   "author": {
     "name": "Roy Abitbol"
   }

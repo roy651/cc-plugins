@@ -1,0 +1,527 @@
+"""The session's side of the board: reads and writes through the board's local server, waits for replies, and does
+the board's clerk work without a model.
+
+Usage: python3 board.py [--project <folder>] <command> ...
+
+  start                         start the server when it is not running, and open the page when no page is open
+  get <collection> <id>         one document as {"id", "data", "version"}
+  list <collection>             every document of a collection, one per line
+  query <collection> [field=value ...]
+                                the documents whose fields equal the values (a value is read as JSON when it can be)
+  set <collection> <id> (--data <json> | --file <path>) [--if-version <n>]
+  update <collection> <id> (--data <json> | --file <path>) [--if-version <n>]
+                                an update merges nested objects; --if-version refuses the write when the document moved on
+  batch <writes.json>           a list of {"op": "set" | "update" | "delete", "collection", "doc_id", "data" or
+                                "file_path", "if_version"}, written all or nothing
+  wait --session <name>         ends when a reply waits on a card that session owns, and prints the replies
+  status [--session <name>]     open and answered items per owned card, stale cards, cards without a number
+  new-card <id> <title> [--owner <name>]
+                                makes a card with the next card number
+  check [--session <name>]      the checks of the skill's "Before a report" that need no judgement
+  snapshot                      writes open.md, archived.md and snapshot.json into .claude/board/
+  restore <snapshot.json>       loads a snapshot into a board that has no cards and no items
+
+The project folder defaults to the current folder. Every command starts the server when it is not running.
+"""
+
+import argparse
+import http.client
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+import snapshot
+
+HERE = Path(__file__).resolve().parent
+STREAM_TIMEOUT = 30       # seconds without a line from the server, pings included, before the waiter reconnects
+STALE_AFTER = timedelta(hours=24)
+BLOCK_LINES_MAX = 30
+STATUS_LINES_MAX = 40
+
+
+# The server.
+
+def board_dir(project):
+    return project / ".claude" / "board"
+
+
+def read_server_file(project):
+    try:
+        return json.loads((board_dir(project) / "server.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def request(server, method, path, body=None, timeout=30):
+    connection = http.client.HTTPConnection("127.0.0.1", server["port"], timeout=timeout)
+    headers = {"X-Board-Token": server["token"], "Content-Type": "application/json"}
+    connection.request(method, path, body=None if body is None else json.dumps(body), headers=headers)
+    response = connection.getresponse()
+    answer = json.loads(response.read() or b"{}")
+    connection.close()
+    return response.status, answer
+
+
+def answers(server):
+    try:
+        return request(server, "GET", "/api/ping", timeout=2)[0] == 200
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
+def connect(project):
+    """The running server's port and token. Starts the server when none answers."""
+    server = read_server_file(project)
+    if server and answers(server):
+        return server
+    board_dir(project).mkdir(parents=True, exist_ok=True)
+    log = open(board_dir(project) / "server.log", "a")
+    subprocess.Popen([sys.executable, str(HERE / "board_server.py"), "--project", str(project)],
+                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    for _ in range(50):
+        time.sleep(0.1)
+        server = read_server_file(project)
+        if server and answers(server):
+            return server
+    sys.exit("The board server did not start. See " + str(board_dir(project) / "server.log"))
+
+
+def checked(status, answer):
+    if status != 200:
+        sys.exit("Refused (" + str(status) + "): " + str(answer.get("error")))
+    return answer
+
+
+def get_doc(server, collection, doc_id):
+    status, answer = request(server, "GET", "/api/docs/" + collection + "/" + quote(doc_id, safe=""))
+    return None if status == 404 else checked(status, answer)
+
+
+def list_docs(server, collection):
+    return checked(*request(server, "GET", "/api/docs/" + collection))["docs"]
+
+
+def write(server, writes):
+    return checked(*request(server, "POST", "/api/write", {"writes": writes}))["results"]
+
+
+def read_board(server):
+    """Every collection as a list of documents, each its fields with the id added."""
+    return {name: [dict(doc["data"], id=doc["id"]) for doc in list_docs(server, name)] for name in snapshot.COLLECTIONS}
+
+
+def pointer(project):
+    try:
+        return json.loads((project / ".claude" / "board.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+# Cards, items and ownership, as the skill defines them.
+
+def owns(card, session, home):
+    """A card with no owner belongs to the home session."""
+    return (card.get("owner") or home) == session
+
+
+def unseen(item):
+    """A reply Claude has not read yet: Claude stamps seenAt when it reads one. Times are compared as times, since
+    the page writes milliseconds and the session does not."""
+    if item.get("status") != "answered":
+        return False
+    seen, replied = parse_time(item.get("seenAt")), parse_time(item.get("repliedAt"))
+    return seen is None or (replied is not None and replied > seen)
+
+
+def has_number(card):
+    return isinstance(card.get("no"), int) and not isinstance(card.get("no"), bool)
+
+
+def card_name(card):
+    return ("W" + str(card["no"]) + " " if has_number(card) else "") + str(card.get("title") or card["id"])
+
+
+def meta_board(board):
+    return next((m for m in board["meta"] if m["id"] == "board"), {})
+
+
+def parse_time(text):
+    """An ISO time as a UTC datetime, or None. A time without a zone counts as UTC."""
+    try:
+        moment = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def iso(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# The waiter.
+
+def watched_processes():
+    """The shell that started the waiter and the process above it, the session. The waiter ends when either is gone."""
+    parent = os.getppid()
+    above = subprocess.run(["ps", "-o", "ppid=", "-p", str(parent)], capture_output=True, text=True).stdout.strip()
+    return [parent] + ([int(above)] if above and int(above) > 1 else [])
+
+
+def alive(processes):
+    if os.getppid() != processes[0]:
+        return False
+    for pid in processes[1:]:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+    return True
+
+
+def stream_events(response):
+    """The server's events as (name, payload). A ping comes as ("ping", None), so the caller checks in regularly."""
+    name, data = "message", []
+    while True:
+        line = response.readline()
+        if not line:
+            raise ConnectionError("the board server closed the stream")
+        line = line.decode("utf-8").rstrip("\n")
+        if line.startswith(":"):
+            yield "ping", None
+        elif line.startswith("event: "):
+            name = line[len("event: "):]
+        elif line.startswith("data: "):
+            data.append(line[len("data: "):])
+        elif line == "" and data:
+            yield name, json.loads("\n".join(data))
+            name, data = "message", []
+
+
+def waiting_replies(board, session, home):
+    cards = {card["id"]: card for card in board["streams"] if owns(card, session, home)}
+    found = [(cards[item["stream"]], item) for item in board["items"] if item.get("stream") in cards and unseen(item)]
+    return sorted(found, key=lambda pair: str(pair[1].get("repliedAt") or ""))
+
+
+def wait_once(server, session, home, processes):
+    """Follows the event stream. Returns (board, replies, item versions) when replies wait, or None when the session
+    is gone."""
+    connection = http.client.HTTPConnection("127.0.0.1", server["port"], timeout=STREAM_TIMEOUT)
+    connection.request("GET", "/events?role=waiter&session=" + quote(session, safe="") + "&token=" + quote(server["token"], safe=""))
+    response = connection.getresponse()
+    if response.status != 200:
+        raise ConnectionError("the board server refused the stream: " + str(response.status))
+    board, versions = {}, {}
+    try:
+        for name, payload in stream_events(response):
+            if not alive(processes):
+                return None
+            if name == "docs":
+                board[payload["collection"]] = [dict(doc["data"], id=doc["id"]) for doc in payload["docs"]]
+                if payload["collection"] == "items":
+                    versions = {doc["id"]: doc["version"] for doc in payload["docs"]}
+            if all(collection in board for collection in ("meta", "streams", "items")):
+                replies = waiting_replies(board, session, home)
+                if replies:
+                    return board, replies, versions
+    finally:
+        connection.close()
+
+
+def wait(project, session):
+    home = pointer(project).get("session")
+    processes = watched_processes()
+    while True:
+        server = connect(project)
+        try:
+            result = wait_once(server, session, home, processes)
+        except (OSError, http.client.HTTPException):
+            if not alive(processes):
+                result = None
+            else:
+                time.sleep(2)  # the server went away: start it again and follow the new stream
+                continue
+        if result is None:
+            print("The session that started this waiter is gone. Nothing to read.")
+            sys.exit(2)
+        board, replies, versions = result
+        print_replies(meta_board(board), replies, versions)
+        return
+
+
+def print_replies(meta, replies, versions):
+    echo = "on" if meta.get("echoReplies") is True else "off"
+    print(str(len(replies)) + (" reply waits" if len(replies) == 1 else " replies wait") + ". echoReplies: " + echo + ".")
+    for card, item in replies:
+        fields = {"card": card_name(card), "stream": card["id"], "item": item["id"], "kind": item.get("kind"),
+                  "askedBy": item.get("askedBy"), "title": item.get("title"), "choice": item.get("choice"),
+                  "reply": item.get("reply"), "repliedAt": item.get("repliedAt"), "version": versions.get(item["id"])}
+        print(json.dumps(fields, ensure_ascii=False))
+
+
+# Clerk work.
+
+def is_stale(card, now):
+    """A card still in play whose last update is more than a day old, or has no readable time."""
+    if card.get("archived") or card.get("state") in ("done", "parked"):
+        return False
+    updated = parse_time(card.get("updatedAt"))
+    return updated is None or now - updated > STALE_AFTER
+
+
+def status(board, session, home):
+    now = utc_now()
+    owned = sorted((c for c in board["streams"] if owns(c, session, home)), key=lambda c: (not has_number(c), c["no"] if has_number(c) else 0))
+    live = [c for c in owned if not c.get("archived")]
+    lines = []
+    for card in live:
+        mine = [i for i in board["items"] if i.get("stream") == card["id"]]
+        open_items = [i for i in mine if i.get("status") == "open" and i.get("askedBy") != "you"]
+        answered = [i for i in mine if i.get("status") == "answered"]
+        stale = is_stale(card, now)
+        if not (open_items or answered or stale):
+            continue
+        line = card_name(card) + ": " + str(card.get("state") or "no state") + ", " + str(len(open_items)) + " open, " + str(len(answered)) + " answered"
+        waiting = sum(1 for i in answered if unseen(i))
+        if waiting:
+            line += " (" + str(waiting) + " not read yet)"
+        if stale:
+            line += ", stale since " + str(card.get("updatedAt") or "no time")
+        lines.append(line)
+    quiet = len(live) - len(lines)
+    unnumbered = [c["id"] for c in board["streams"] if not has_number(c)]
+
+    head = ["Board '" + str(meta_board(board).get("title") or "") + "', session " + str(session) + ": " + str(len(live)) + " open cards, " + str(len(owned) - len(live)) + " archived."]
+    tail = [str(quiet) + (" other open card has" if quiet == 1 else " other open cards have") + " nothing waiting."] if quiet else []
+    if unnumbered:
+        tail.append("Cards without a number: " + ", ".join(unnumbered))
+    room = STATUS_LINES_MAX - len(head) - len(tail)
+    if len(lines) > room:
+        lines = lines[:room - 1] + ["... and " + str(len(lines) - room + 1) + " more cards with something waiting."]
+    print("\n".join(head + lines + tail))
+
+
+def block_lines(blocks):
+    """About how many lines a card's blocks take on the page."""
+    count = 0
+    for block in blocks if isinstance(blocks, list) else []:
+        kind = block.get("t") if isinstance(block, dict) else None
+        if kind == "list":
+            count += len(block.get("v") or [])
+        elif kind in ("code", "note"):
+            count += str(block.get("v", "")).count("\n") + 1
+        elif kind == "table":
+            count += len(block.get("rows") or block.get("v") or []) + 1
+        else:
+            count += 1
+    return count
+
+
+def check(board, session, home):
+    now = utc_now()
+    findings = []
+    numbers = {}
+    for card in board["streams"]:
+        if has_number(card):
+            numbers.setdefault(card["no"], []).append(card["id"])
+        else:
+            findings.append("Card " + card["id"] + " has no number.")
+    for no, ids in sorted(numbers.items()):
+        if len(ids) > 1:
+            findings.append("W" + str(no) + " is held by more than one card: " + ", ".join(ids) + ".")
+    last_no = meta_board(board).get("lastNo")
+    highest = max(numbers, default=0)
+    if highest > (last_no if isinstance(last_no, int) else 0):
+        findings.append("meta/board.lastNo is " + str(last_no) + ", below the highest card number W" + str(highest) + ".")
+
+    for card in board["streams"]:
+        if not owns(card, session, home):
+            continue
+        mine = [i for i in board["items"] if i.get("stream") == card["id"]]
+        pending = [i for i in mine if i.get("status") in ("open", "answered")]
+        if pending and (card.get("archived") or card.get("state") == "done"):
+            findings.append(card_name(card) + " is done or archived but has " + str(len(pending)) + " open or answered items.")
+        if card.get("state") == "you" and not any(i.get("status") == "open" for i in mine):
+            findings.append(card_name(card) + " waits on the person but has no open item.")
+        if not card.get("archived") and block_lines(card.get("blocks")) > BLOCK_LINES_MAX:
+            findings.append(card_name(card) + ": Updates and findings runs to about " + str(block_lines(card.get("blocks"))) + " lines. Compact it.")
+        updated = parse_time(card.get("updatedAt"))
+        if updated and updated > now + timedelta(minutes=5):
+            findings.append(card_name(card) + " has updatedAt in the future: " + str(card["updatedAt"]) + ".")
+
+    print("\n".join(findings) if findings else "No findings.")
+    print("Still yours: cards older than the last decision in the chat, and asks in a card's next or blocks without an open item.")
+
+
+def new_card(server, card_id, title, owner):
+    """Takes the next card number and writes the card, in one batch pinned on meta/board's version."""
+    for _ in range(5):
+        meta = get_doc(server, "meta", "board")
+        streams = list_docs(server, "streams")
+        if any(doc["id"] == card_id for doc in streams):
+            sys.exit("A card with the id " + card_id + " exists already.")
+        counter = meta["data"].get("lastNo") if meta else 0
+        highest = max((doc["data"]["no"] for doc in streams if has_number(doc["data"])), default=0)
+        no = max(counter if isinstance(counter, int) else 0, highest) + 1
+        now = utc_now()
+        card = {"no": no, "title": title, "state": "idle", "order": max((doc["data"].get("order") or 0 for doc in streams), default=0) + 1,
+                "updatedAt": iso(now), "updated": iso(now)[5:16].replace("T", " ")}
+        if owner:
+            card["owner"] = owner
+        counter_write = {"op": "update", "collection": "meta", "doc_id": "board", "data": {"lastNo": no}, "if_version": meta["version"]} if meta else {"op": "set", "collection": "meta", "doc_id": "board", "data": {"lastNo": no}}
+        status, answer = request(server, "POST", "/api/write", {"writes": [counter_write, {"op": "set", "collection": "streams", "doc_id": card_id, "data": card}]})
+        if status == 409:
+            continue  # another writer took a number first: read again
+        checked(status, answer)
+        print(json.dumps({"id": card_id, "no": no}))
+        return
+    sys.exit("The card counter kept moving. Try again.")
+
+
+def write_snapshot(server, project):
+    board = read_board(server)
+    title = str(meta_board(board).get("title") or "Board")
+    taken_at = iso(utc_now())
+    folder = board_dir(project)
+    open_cards = [s for s in board["streams"] if not s.get("archived")]
+    archived_cards = [s for s in board["streams"] if s.get("archived")]
+    snapshot.write_md(folder / "open.md", title + ": open cards, " + taken_at, open_cards, board["items"], board["talk"])
+    snapshot.write_md(folder / "archived.md", title + ": archived cards, " + taken_at, archived_cards, board["items"], board["talk"])
+    # The same shape the claude.ai board's snapshot had, so `restore` reads either.
+    collections = {name: [{"id": doc["id"], "data": doc["data"]} for doc in list_docs(server, name)] for name in snapshot.COLLECTIONS}
+    saved = {"title": title, "takenAt": taken_at, "collections": collections}
+    (folder / "snapshot.json").write_text(json.dumps(saved, indent=2, ensure_ascii=False), encoding="utf-8")
+    counts = ", ".join(name + " " + str(len(docs)) for name, docs in collections.items())
+    print("Wrote open.md (" + str(len(open_cards)) + " cards), archived.md (" + str(len(archived_cards)) + " cards) and snapshot.json (" + counts + ") in " + str(folder) + ".")
+
+
+def restore(server, snapshot_path):
+    collections = snapshot.check_snapshot(snapshot_path, json.loads(snapshot_path.read_text(encoding="utf-8")))
+    board = read_board(server)
+    if board["streams"] or board["items"]:
+        sys.exit("Refusing to restore: the board is not empty (streams " + str(len(board["streams"])) + ", items " + str(len(board["items"])) + "). Restore only into a board that has no cards and no items.")
+    writes = [{"op": "set", "collection": name, "doc_id": doc["id"], "data": doc["data"]} for name, docs in collections.items() for doc in docs]
+    write(server, writes)
+    for name in snapshot.COLLECTIONS:
+        expected = len(collections.get(name, []))
+        print(name + ": " + str(len(list_docs(server, name))) + " documents, snapshot " + str(expected))
+
+
+# The command line.
+
+def data_argument(args):
+    if (args.data is None) == (args.file is None):
+        sys.exit("Give the data with --data or with --file, not both.")
+    data = json.loads(args.data) if args.data is not None else json.loads(Path(args.file).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        sys.exit("The data must be a JSON object.")
+    return data
+
+
+def batch_writes(path):
+    writes = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(writes, list):
+        sys.exit("A batch file holds a JSON list of writes.")
+    for entry in writes:
+        if "file_path" in entry:
+            entry["data"] = json.loads(Path(entry.pop("file_path")).read_text(encoding="utf-8"))
+    return writes
+
+
+def query_value(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def parse_arguments():
+    parser = argparse.ArgumentParser(description="The session's side of the board.")
+    parser.add_argument("--project", default=".")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("start")
+    get = commands.add_parser("get")
+    get.add_argument("collection")
+    get.add_argument("doc_id")
+    commands.add_parser("list").add_argument("collection")
+    query = commands.add_parser("query")
+    query.add_argument("collection")
+    query.add_argument("conditions", nargs="*")
+    for name in ("set", "update"):
+        command = commands.add_parser(name)
+        command.add_argument("collection")
+        command.add_argument("doc_id")
+        command.add_argument("--data")
+        command.add_argument("--file")
+        command.add_argument("--if-version", type=int)
+    commands.add_parser("batch").add_argument("file")
+    commands.add_parser("wait").add_argument("--session", required=True)
+    commands.add_parser("status").add_argument("--session")
+    card = commands.add_parser("new-card")
+    card.add_argument("doc_id")
+    card.add_argument("title")
+    card.add_argument("--owner")
+    commands.add_parser("check").add_argument("--session")
+    commands.add_parser("snapshot")
+    commands.add_parser("restore").add_argument("file")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_arguments()
+    project = Path(args.project).resolve()
+    if args.command == "wait":
+        wait(project, args.session)
+        return
+    server = connect(project)
+    home = pointer(project).get("session")
+
+    if args.command == "start":
+        url = "http://127.0.0.1:" + str(server["port"]) + "/"
+        pages = checked(*request(server, "GET", "/api/ping"))["pages"]
+        if pages == 0:
+            subprocess.run(["open", url])
+        print(url + (" (opened)" if pages == 0 else " (already open in " + str(pages) + " page" + ("" if pages == 1 else "s") + ")"))
+    elif args.command == "get":
+        doc = get_doc(server, args.collection, args.doc_id)
+        if doc is None:
+            sys.exit("No document " + args.collection + "/" + args.doc_id + ".")
+        print(json.dumps(doc, ensure_ascii=False))
+    elif args.command in ("list", "query"):
+        conditions = [c.split("=", 1) for c in getattr(args, "conditions", [])]
+        if any(len(c) != 2 for c in conditions):
+            sys.exit("Write each condition as field=value.")
+        for doc in list_docs(server, args.collection):
+            if all(doc["data"].get(field) in (query_value(value), value) for field, value in conditions):
+                print(json.dumps(doc, ensure_ascii=False))
+    elif args.command in ("set", "update"):
+        entry = {"op": args.command, "collection": args.collection, "doc_id": args.doc_id, "data": data_argument(args), "if_version": args.if_version}
+        print(json.dumps(write(server, [entry])[0]))
+    elif args.command == "batch":
+        for result in write(server, batch_writes(Path(args.file))):
+            print(json.dumps(result))
+    elif args.command == "status":
+        status(read_board(server), args.session or home, home)
+    elif args.command == "new-card":
+        new_card(server, args.doc_id, args.title, args.owner)
+    elif args.command == "check":
+        check(read_board(server), args.session or home, home)
+    elif args.command == "snapshot":
+        write_snapshot(server, project)
+    elif args.command == "restore":
+        restore(server, Path(args.file))
+
+
+if __name__ == "__main__":
+    main()

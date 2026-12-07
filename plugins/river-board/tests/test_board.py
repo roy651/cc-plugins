@@ -1,0 +1,508 @@
+"""Tests for the board's local server and board.py. Standard library only.
+
+Run from the plugin folder:
+  python3 -m unittest discover -s tests
+
+Each test makes its own project folder under the system temp folder (TMPDIR) and starts its own server.
+Set BOARD_SNAPSHOT to a copy of a real snapshot.json to also restore it and compare the counts.
+"""
+
+import http.client
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import quote
+
+SKILL = Path(__file__).resolve().parent.parent / "skills" / "board"
+SERVER = SKILL / "board_server.py"
+CLI = SKILL / "board.py"
+PAGE = SKILL / "board.html"
+COLLECTIONS = ["meta", "streams", "items", "talk", "log", "reads", "pins"]
+NODE = shutil.which("node")
+sys.path.insert(0, str(SKILL))
+import board  # noqa: E402
+
+
+def page_function(name):
+    """The source of one function of board.html, found by counting braces from its declaration."""
+    html = PAGE.read_text()
+    start = html.index("function " + name + "(")
+    start = html.rindex("\n", 0, start) + 1
+    depth, index = 0, html.index("{", start)
+    while True:
+        depth += {"{": 1, "}": -1}.get(html[index], 0)
+        index += 1
+        if depth == 0:
+            return html[start:index]
+
+
+def wait_until(condition, seconds, step=0.1):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(step)
+    return False
+
+
+class BoardTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Path(tempfile.mkdtemp(prefix="board-test-"))
+        (self.project / ".claude").mkdir()
+        (self.project / ".claude" / "board.json").write_text(json.dumps({"mode": "local", "title": "Test", "session": "home"}))
+        self.processes = []
+
+    def tearDown(self):
+        for process in self.processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+    def start_server(self, *extra):
+        process = subprocess.Popen([sys.executable, str(SERVER), "--project", str(self.project), *extra])
+        self.processes.append(process)
+        server_file = self.project / ".claude" / "board" / "server.json"
+
+        def written_by_this_server():
+            try:
+                return json.loads(server_file.read_text())["pid"] == process.pid
+            except (OSError, ValueError):
+                return False
+        self.assertTrue(wait_until(written_by_this_server, 5), "the server wrote no server.json")
+        self.info = json.loads(server_file.read_text())
+        return process
+
+    def call(self, method, path, body=None, token=None, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.info["port"], timeout=10)
+        sent = {"Content-Type": "application/json", "X-Board-Token": self.info["token"] if token is None else token}
+        sent.update(headers or {})
+        connection.request(method, path, body=None if body is None else json.dumps(body), headers=sent)
+        response = connection.getresponse()
+        raw = response.read()
+        connection.close()
+        return response.status, (json.loads(raw) if raw and response.getheader("Content-Type", "").startswith("application/json") else raw)
+
+    def write(self, *writes):
+        return self.call("POST", "/api/write", {"writes": list(writes)})
+
+    def run_node(self, script, *args):
+        """Runs a script under node with the stand-in this server serves, its fetch pointed at the server."""
+        page = self.call("GET", "/", token="")[1].decode()
+        stand_in = page[page.index("<script>") + len("<script>"):page.index("</script>")]
+        folder = Path(tempfile.mkdtemp(prefix="board-node-"))
+        (folder / "stand_in.js").write_text(stand_in)
+        (folder / "test.js").write_text(script)
+        result = subprocess.run([NODE, str(folder / "test.js"), "http://127.0.0.1:" + str(self.info["port"]), str(folder / "stand_in.js"), *args], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def cli(self, *args, timeout=30):
+        return subprocess.run([sys.executable, str(CLI), "--project", str(self.project), *args], capture_output=True, text=True, timeout=timeout)
+
+    def open_stream(self, role):
+        """An event stream read on a thread. Returns the list the events land in, and the socket (shut it down to
+        close the stream: a plain close waits for the reading thread)."""
+        connection = socket.create_connection(("127.0.0.1", self.info["port"]), timeout=30)
+        connection.sendall(("GET /events?role=" + role + "&token=" + quote(self.info["token"], safe="") + " HTTP/1.1\r\nHost: 127.0.0.1:" + str(self.info["port"]) + "\r\n\r\n").encode())
+        lines = connection.makefile("rb")
+        self.assertIn(b" 200 ", lines.readline())
+        events = []
+
+        def read():
+            name = None
+            try:
+                for line in lines:
+                    line = line.decode().rstrip("\r\n")
+                    if line.startswith("event: "):
+                        name = line[7:]
+                    elif line.startswith("data: "):
+                        events.append((name, json.loads(line[6:])))
+            except (OSError, ValueError):
+                pass
+
+        threading.Thread(target=read, daemon=True).start()
+        return events, connection
+
+
+class ServerTest(BoardTest):
+    def test_version_refusal(self):
+        self.start_server()
+        status, answer = self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "A"}})
+        self.assertEqual((status, answer["results"][0]["version"]), (200, 1))
+        status, _ = self.write({"op": "update", "collection": "meta", "doc_id": "board", "data": {"title": "B"}, "if_version": 1})
+        self.assertEqual(status, 200)
+        status, answer = self.write({"op": "update", "collection": "meta", "doc_id": "board", "data": {"title": "C"}, "if_version": 1})
+        self.assertEqual(status, 409)
+        self.assertIn("version 2", answer["error"])
+        stored = json.loads((self.project / ".claude/board/data/meta/board.json").read_text())
+        self.assertEqual((stored["data"]["title"], stored["version"]), ("B", 2))
+
+    def test_batch_is_all_or_nothing(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"lastNo": 1}})
+        status, _ = self.write({"op": "set", "collection": "streams", "doc_id": "s1", "data": {"no": 2}},
+                               {"op": "update", "collection": "meta", "doc_id": "board", "data": {"lastNo": 2}, "if_version": 7})
+        self.assertEqual(status, 409)
+        self.assertEqual(self.call("GET", "/api/docs/streams")[1]["docs"], [])
+
+    def test_bad_token_refused(self):
+        self.start_server()
+        body = {"writes": [{"op": "set", "collection": "items", "doc_id": "x", "data": {}}]}
+        for token in ["wrong", ""]:
+            self.assertEqual(self.call("GET", "/api/docs/items", token=token)[0], 403)
+            self.assertEqual(self.call("POST", "/api/write", body, token=token)[0], 403)
+            self.assertEqual(self.call("GET", "/events?role=page&token=" + token, token=token)[0], 403)
+        self.assertFalse((self.project / ".claude/board/data/items/x.json").exists())
+
+    def test_other_web_page_refused(self):
+        self.start_server()
+        port = str(self.info["port"])
+        body = {"writes": [{"op": "set", "collection": "items", "doc_id": "x", "data": {}}]}
+        self.assertEqual(self.call("POST", "/api/write", body, headers={"Origin": "http://localhost:3000"})[0], 403)
+        self.assertEqual(self.call("POST", "/api/write", body, headers={"Origin": "null"})[0], 403)
+        self.assertEqual(self.call("GET", "/", headers={"Host": "evil.example:" + port})[0], 403)
+        self.assertEqual(self.call("POST", "/api/write", body, headers={"Origin": "http://127.0.0.1:" + port})[0], 200)
+
+    def test_two_writers_on_one_document(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "streams", "doc_id": "s1", "data": {"title": "T"}})
+
+        # Both read version 1 and write pinned on it: one wins, the other is refused.
+        statuses = []
+        writers = [threading.Thread(target=lambda n=n: statuses.append(self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"by": n}, "if_version": 1})[0])) for n in range(2)]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
+        self.assertEqual(sorted(statuses), [200, 409])
+
+        # Unpinned writes from two writers at once all land, none lost.
+        def hammer(field):
+            for n in range(25):
+                self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {field: n}})
+        writers = [threading.Thread(target=hammer, args=(field,)) for field in ("a", "b")]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
+        stored = json.loads((self.project / ".claude/board/data/streams/s1.json").read_text())
+        self.assertEqual((stored["version"], stored["data"]["a"], stored["data"]["b"]), (52, 24, 24))
+
+    def test_idle_exit(self):
+        process = self.start_server("--idle-seconds", "2")
+        events, connection = self.open_stream("page")
+        time.sleep(4)
+        self.assertIsNone(process.poll(), "the server ended while a page was open")
+        connection.shutdown(socket.SHUT_RDWR)
+        self.assertTrue(wait_until(lambda: process.poll() is not None, 8), "the server did not end when idle")
+
+    def test_waiter_keeps_server_alive(self):
+        process = self.start_server("--idle-seconds", "2")
+        waiter = subprocess.Popen([sys.executable, str(CLI), "--project", str(self.project), "wait", "--session", "home"], stdout=subprocess.PIPE, text=True)
+        self.processes.append(waiter)
+        time.sleep(4)
+        self.assertIsNone(process.poll(), "the server ended while a waiter was connected")
+        waiter.kill()
+        waiter.wait()
+        self.assertTrue(wait_until(lambda: process.poll() is not None, 8), "the server did not end when the waiter left")
+
+    def test_ids_that_differ_only_in_case(self):
+        self.start_server()
+        self.assertEqual(self.write({"op": "set", "collection": "streams", "doc_id": "Alpha", "data": {"title": "A"}})[0], 200)
+        status, answer = self.write({"op": "set", "collection": "streams", "doc_id": "alpha", "data": {"title": "a"}})
+        self.assertEqual(status, 409)
+        self.assertIn("Alpha", answer["error"])
+        status, _ = self.write({"op": "set", "collection": "items", "doc_id": "Beta", "data": {}}, {"op": "set", "collection": "items", "doc_id": "beta", "data": {}})
+        self.assertEqual(status, 400)
+        self.assertEqual([f.name for f in (self.project / ".claude/board/data/streams").iterdir()], ["Alpha.json"])
+        self.assertEqual(self.call("GET", "/api/docs/streams/Alpha")[1]["data"], {"title": "A"})
+        self.assertEqual(self.call("GET", "/api/docs/items")[1]["docs"], [])
+
+    def test_failed_batch_is_put_back(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "streams", "doc_id": "s0", "data": {"title": "before"}})
+        talk = self.project / ".claude/board/data/talk"
+        talk.chmod(0o555)
+        try:
+            status, answer = self.write({"op": "update", "collection": "streams", "doc_id": "s0", "data": {"title": "after"}},
+                                        {"op": "set", "collection": "streams", "doc_id": "s1", "data": {"title": "new"}},
+                                        {"op": "set", "collection": "talk", "doc_id": "t1", "data": {"text": "x"}})
+        finally:
+            talk.chmod(0o755)
+        self.assertEqual(status, 500)
+        self.assertIn("not applied", answer["error"])
+        stored = json.loads((self.project / ".claude/board/data/streams/s0.json").read_text())
+        self.assertEqual((stored["data"]["title"], stored["version"]), ("before", 1))
+        self.assertFalse((self.project / ".claude/board/data/streams/s1.json").exists())
+        served = self.call("GET", "/api/docs/streams")[1]["docs"]
+        self.assertEqual([(d["id"], d["data"]["title"], d["version"]) for d in served], [("s0", "before", 1)])
+
+    def test_restart_keeps_port_and_token(self):
+        process = self.start_server()
+        before = dict(self.info)
+        events, connection = self.open_stream("page")
+        process.kill()
+        process.wait()
+        self.start_server()
+        self.assertEqual((self.info["port"], self.info["token"]), (before["port"], before["token"]))
+        events, connection = self.open_stream("page")
+        self.assertTrue(wait_until(lambda: len(events) >= 7, 5), "a page with the old address and token did not reconnect")
+        connection.shutdown(socket.SHUT_RDWR)
+
+    def test_listening_names_the_waiting_sessions(self):
+        self.start_server()
+        events, connection = self.open_stream("page")
+        waiter = subprocess.Popen([sys.executable, str(CLI), "--project", str(self.project), "wait", "--session", "other"], stdout=subprocess.PIPE, text=True)
+        self.processes.append(waiter)
+        self.assertTrue(wait_until(lambda: any(name == "listening" and payload.get("sessions") == ["other"] for name, payload in events), 5), str(events[-1:]))
+        self.assertEqual([p for n, p in events if n == "listening"][-1]["home"], "home")
+        connection.shutdown(socket.SHUT_RDWR)
+
+    def test_one_server_per_project(self):
+        self.start_server()
+        second = subprocess.run([sys.executable, str(SERVER), "--project", str(self.project)], capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("already runs", second.stderr)
+
+
+class PageTest(BoardTest):
+    """Every data action the page makes, as the stand-in sends it. No browser is involved here."""
+
+    def test_page_is_served_with_the_stand_in(self):
+        self.start_server()
+        status, body = self.call("GET", "/", token="")
+        page = body.decode()
+        self.assertEqual(status, 200)
+        self.assertTrue(page.startswith("<!doctype html>"))
+        self.assertIn('window.claude = { use:', page)
+        self.assertIn(json.dumps(self.info["token"]), page)
+        for gone in ["sendToClaude", "canSendToClaude", 'id="tell"', "tellSoon", "snapNow"]:
+            self.assertNotIn(gone, page)
+        self.assertIn('id="echoReplies"', page)
+        self.assertIn("Claude is listening", page)
+
+    def test_page_data_actions(self):
+        self.start_server()
+        events, connection = self.open_stream("page")
+        self.assertTrue(wait_until(lambda: len([e for e in events if e[0] == "docs"]) >= 7, 5), "no first snapshot of every collection")
+
+        # collection(name).add
+        status, answer = self.write({"op": "add", "collection": "items", "data": {"stream": "s1", "status": "answered"}})
+        item_id = answer["results"][0]["id"]
+        self.assertEqual((status, len(item_id)), (200, 20))
+        # onSnapshot: the change arrives on the stream with the whole collection
+        self.assertTrue(wait_until(lambda: any(e[0] == "docs" and e[1]["collection"] == "items" and any(d["id"] == item_id for d in e[1]["docs"]) for e in events), 5))
+        # doc(path).set, update (nested merge), get
+        self.assertEqual(self.write({"op": "set", "collection": "reads", "doc_id": "s1", "data": {"at": "2026-12-07T10:00:00Z"}})[0], 200)
+        self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "T", "meters": {"ctx": 1, "h5": 2}}})
+        self.assertEqual(self.write({"op": "update", "collection": "meta", "doc_id": "board", "data": {"meters": {"ctx": 9}, "echoReplies": True}})[0], 200)
+        status, doc = self.call("GET", "/api/docs/meta/board")
+        self.assertEqual(doc["data"], {"title": "T", "meters": {"ctx": 9, "h5": 2}, "echoReplies": True})
+        self.assertEqual(self.call("GET", "/api/docs/meta/nothing")[0], 404)
+        self.assertEqual(self.write({"op": "update", "collection": "meta", "doc_id": "nothing", "data": {}})[0], 404)
+        # doc(path).delete, also of a document already gone
+        self.write({"op": "add", "collection": "pins", "data": {"stream": "s1", "text": "x"}})
+        pin_id = self.call("GET", "/api/docs/pins")[1]["docs"][0]["id"]
+        self.assertEqual(self.write({"op": "delete", "collection": "pins", "doc_id": pin_id})[0], 200)
+        self.assertEqual(self.write({"op": "delete", "collection": "pins", "doc_id": pin_id})[0], 200)
+        self.assertEqual(self.call("GET", "/api/docs/pins")[1]["docs"], [])
+        # acquire: a second holder waits until the first lease runs out
+        lease = {"collection": "meta", "doc_id": "board", "holder": "page-a", "ttl_ms": 500}
+        self.assertTrue(self.call("POST", "/api/acquire", lease)[1]["acquired"])
+        self.assertFalse(self.call("POST", "/api/acquire", dict(lease, holder="page-b"))[1]["acquired"])
+        time.sleep(0.6)
+        self.assertTrue(self.call("POST", "/api/acquire", dict(lease, holder="page-b"))[1]["acquired"])
+        # a bad collection or id is refused
+        self.assertEqual(self.write({"op": "set", "collection": "secrets", "doc_id": "x", "data": {}})[0], 400)
+        self.assertEqual(self.write({"op": "set", "collection": "items", "doc_id": "../x", "data": {}})[0], 400)
+        connection.shutdown(socket.SHUT_RDWR)
+
+
+@unittest.skipUnless(NODE, "needs node to run the page's code")
+class PageCodeTest(BoardTest):
+    NODE_PRELUDE = """
+const fs = require("fs");
+const [base, standInPath] = process.argv.slice(2);
+globalThis.window = globalThis;
+const realFetch = fetch;
+const sources = {};
+globalThis.EventSource = class { constructor() { sources.last = this; } addEventListener(name, handler) { this["on" + name + "Event"] = handler; } };
+"""
+
+    def test_page_unseen_compares_times(self):
+        self.start_server()
+        script = self.NODE_PRELUDE + page_function("logTime") + "\n" + page_function("unseen") + """
+const item = { status: "answered", repliedAt: "2026-12-07T10:00:05.300Z", seenAt: "2026-12-07T10:00:05Z" };
+console.log(JSON.stringify([unseen(item), unseen(Object.assign({}, item, { seenAt: "2026-12-07T10:00:06Z" }))]));
+"""
+        self.assertEqual(self.run_node(script), [True, False])
+
+    def test_page_card_number_is_pinned(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"lastNo": 5}})
+        script = self.NODE_PRELUDE + """
+let raced = false;
+globalThis.fetch = async (path, options) => {
+  // The session takes number 6 between the page's read of the counter and its write.
+  if (!raced && options && options.method === "POST" && path === "/api/write" && options.body.includes("lastNo")) {
+    raced = true;
+    await realFetch(base + "/api/write", { method: "POST", headers: options.headers, body: JSON.stringify({ writes: [{ op: "update", collection: "meta", doc_id: "board", data: { lastNo: 6 } }] }) });
+  }
+  return realFetch(base + path, options);
+};
+eval(fs.readFileSync(standInPath, "utf8"));
+(async () => {
+  const state = { db: await window.claude.use("db"), streams: [] };
+  const hasNumber = (s) => Number.isInteger(s.no);
+  const leaseHolder = "page-test";
+  eval(""" + json.dumps(page_function("takeNumber")) + """);
+  const no = await takeNumber();
+  console.log(JSON.stringify({ no, raced }));
+})();
+"""
+        self.assertEqual(self.run_node(script), {"no": 7, "raced": True})
+
+    def test_page_listening_follows_home_and_resets_on_error(self):
+        self.start_server()
+        script = self.NODE_PRELUDE + """
+eval(fs.readFileSync(standInPath, "utf8"));
+const seen = [];
+window.board.onListening((now) => seen.push(now));
+sources.last.onlisteningEvent({ data: JSON.stringify({ sessions: ["home"], home: "home" }) });
+sources.last.onerror();
+console.log(JSON.stringify(seen.slice(1)));
+"""
+        self.assertEqual(self.run_node(script), [{"sessions": ["home"], "home": "home"}, {"sessions": [], "home": "home"}])
+
+
+class CliTest(BoardTest):
+    def test_waiter_wakes_only_for_its_own_cards(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test", "echoReplies": True}},
+                   {"op": "set", "collection": "streams", "doc_id": "mine", "data": {"no": 1, "title": "Mine"}},
+                   {"op": "set", "collection": "streams", "doc_id": "theirs", "data": {"no": 2, "title": "Theirs", "owner": "other"}})
+        waiter = subprocess.Popen([sys.executable, str(CLI), "--project", str(self.project), "wait", "--session", "home"], stdout=subprocess.PIPE, text=True)
+        self.processes.append(waiter)
+        self.assertTrue(wait_until(lambda: self.call("GET", "/api/ping")[1]["waiters"] == 1, 5), "the waiter did not connect")
+
+        self.write({"op": "set", "collection": "items", "doc_id": "i1", "data": {"stream": "theirs", "status": "answered", "reply": "not for home", "repliedAt": "2026-12-07T10:00:00Z"}})
+        self.write({"op": "set", "collection": "items", "doc_id": "i2", "data": {"stream": "mine", "status": "answered", "reply": "seen", "repliedAt": "2026-12-07T10:00:00Z", "seenAt": "2026-12-07T10:01:00Z"}})
+        time.sleep(1.5)
+        self.assertIsNone(waiter.poll(), "the waiter woke for a card it does not own, or for a reply already read")
+
+        self.write({"op": "set", "collection": "items", "doc_id": "i3", "data": {"stream": "mine", "status": "answered", "reply": "go", "repliedAt": "2026-12-07T10:02:00Z"}})
+        output, _ = waiter.communicate(timeout=10)
+        self.assertEqual(waiter.returncode, 0)
+        self.assertIn("echoReplies: on", output)
+        self.assertIn('"item": "i3"', output)
+        self.assertIn('"version": 1', output)
+        self.assertNotIn('"item": "i1"', output)
+        self.assertTrue(wait_until(lambda: self.call("GET", "/api/ping")[1]["waiters"] == 0, 3), "the server still counts the waiter")
+
+    def test_waiter_ends_when_its_session_is_gone(self):
+        self.start_server()
+        # A shell that is not replaced by the waiter, so the shell is the waiter's parent, as under the session.
+        shell = subprocess.Popen(["/bin/sh", "-c", '"$0" "$1" --project "$2" wait --session home & echo $!; wait', sys.executable, str(CLI), str(self.project)], stdout=subprocess.PIPE, text=True)
+        self.processes.append(shell)
+        waiter_pid = int(shell.stdout.readline())
+        self.assertTrue(wait_until(lambda: self.call("GET", "/api/ping")[1]["waiters"] == 1, 5), "the waiter did not connect")
+        os.kill(shell.pid, signal.SIGKILL)
+        shell.wait()
+
+        def gone():
+            try:
+                os.kill(waiter_pid, 0)
+                return False
+            except ProcessLookupError:
+                return True
+        self.assertTrue(wait_until(gone, 20, step=0.5), "the waiter outlived the shell that started it")
+
+    def test_new_card_status_check_snapshot(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test", "lastNo": 4}},
+                   {"op": "set", "collection": "streams", "doc_id": "old", "data": {"no": 6, "title": "Old", "state": "you", "updatedAt": "2026-01-01T00:00:00Z"}},
+                   {"op": "set", "collection": "streams", "doc_id": "bare", "data": {"title": "No number"}})
+        result = self.cli("new-card", "fresh", "Fresh card")
+        self.assertEqual(json.loads(result.stdout), {"id": "fresh", "no": 7})
+        self.assertEqual(json.loads(self.cli("get", "meta", "board").stdout)["data"]["lastNo"], 7)
+
+        status = self.cli("status").stdout
+        self.assertIn("W6 Old: you, 0 open, 0 answered, stale since 2026-01-01T00:00:00Z", status)
+        self.assertIn("Cards without a number: bare", status)
+        self.assertLessEqual(len(status.splitlines()), 40)
+
+        check = self.cli("check").stdout
+        self.assertIn("Card bare has no number.", check)
+        self.assertIn("W6 Old waits on the person but has no open item.", check)
+
+        self.assertEqual(self.cli("snapshot").returncode, 0)
+        self.assertIn("Fresh card", (self.project / ".claude/board/open.md").read_text())
+
+    def test_unseen_compares_times_not_text(self):
+        item = {"status": "answered", "repliedAt": "2026-12-07T10:00:05.300Z", "seenAt": "2026-12-07T10:00:05Z"}
+        self.assertTrue(board.unseen(item))
+        self.assertFalse(board.unseen(dict(item, seenAt="2026-12-07T10:00:06Z")))
+
+    def test_query_matches_a_number_like_string(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "items", "doc_id": "i1", "data": {"stream": "1207"}},
+                   {"op": "set", "collection": "items", "doc_id": "i2", "data": {"order": 3}})
+        self.assertIn('"i1"', self.cli("query", "items", "stream=1207").stdout)
+        self.assertIn('"i2"', self.cli("query", "items", "order=3").stdout)
+
+    def test_status_with_a_text_card_number(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "streams", "doc_id": "a", "data": {"no": "3", "title": "Text number"}},
+                   {"op": "set", "collection": "streams", "doc_id": "b", "data": {"title": "No number"}})
+        result = self.cli("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Cards without a number: a, b", result.stdout)
+
+    def test_snapshot_writes_json_that_restores(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test"}},
+                   {"op": "set", "collection": "streams", "doc_id": "s1", "data": {"no": 1, "title": "S"}},
+                   {"op": "set", "collection": "talk", "doc_id": "t1", "data": {"stream": "s1", "text": "hi"}})
+        self.assertEqual(self.cli("snapshot").returncode, 0)
+        saved = self.project / ".claude/board/snapshot.json"
+        self.assertTrue(saved.exists())
+        other = Path(tempfile.mkdtemp(prefix="board-test-"))
+        restored = subprocess.run([sys.executable, str(CLI), "--project", str(other), "restore", str(saved)], capture_output=True, text=True, timeout=30)
+        self.assertIn("streams: 1 documents, snapshot 1", restored.stdout)
+        self.assertIn("talk: 1 documents, snapshot 1", restored.stdout)
+        subprocess.run(["pkill", "-f", "board_server.py --project " + str(other)])
+
+    def test_restore_refuses_a_board_in_use(self):
+        self.start_server()
+        snapshot = self.project / "snap.json"
+        snapshot.write_text(json.dumps({"collections": {"streams": [{"id": "s1", "data": {"title": "S"}}], "items": []}}))
+        self.assertEqual(self.cli("restore", str(snapshot)).returncode, 0)
+        again = self.cli("restore", str(snapshot))
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("not empty", again.stderr)
+
+    @unittest.skipUnless(os.environ.get("BOARD_SNAPSHOT"), "set BOARD_SNAPSHOT to a copy of a real snapshot.json")
+    def test_restore_real_snapshot(self):
+        self.start_server()
+        snapshot = json.loads(Path(os.environ["BOARD_SNAPSHOT"]).read_text())
+        result = self.cli("restore", os.environ["BOARD_SNAPSHOT"], timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in COLLECTIONS:
+            expected = len(snapshot["collections"].get(name, []))
+            served = len(self.call("GET", "/api/docs/" + name)[1]["docs"])
+            on_disk = len(list((self.project / ".claude/board/data" / name).glob("*.json")))
+            self.assertEqual((served, on_disk), (expected, expected), name)
+        print("\n" + result.stdout, end="")
+
+
+if __name__ == "__main__":
+    unittest.main()

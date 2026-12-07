@@ -21,13 +21,15 @@ stream to it. You answer on it, per item.
 - **Items that need you**: a decision with its options and Claude's recommendation, or an action with the exact
   command and a Copy button. Every item has a reply box and a Send button.
 - **A free text box on every card**, and a "New work stream" form to open a stream from the page.
-- **"Tell Claude to read the board"**: wakes the session to read your replies. The page also tries this by itself
-  after you send something.
+- **Replies that wake the session**: while the header says "Claude is listening", a reply you send on the page
+  wakes the session with nothing typed in the chat. A card owned by a second session says whether that session is
+  listening.
 - **Alerts**: a chime when a new item needs you while the tab is not in front.
 - **An archive** for finished streams, and **a log**: every card's transcript in one timeline, one short line each,
   folded until you open it, and off in the cog if you do not use it.
-- **A settings menu** (the cog in the header): ask Claude for a snapshot, a new title or new countdowns, and pick a
-  light, dark or system theme for your own view.
+- **A settings menu** (the cog in the header): change the title or the countdowns, choose whether Claude echoes
+  each of your replies in the chat ("Echo my replies in the chat", off by default), and pick a light, dark or
+  system theme for your own view.
 - **Colour palettes**: Slate, Paper, Ocean or Contrast, each with a light and a dark set, chosen in the cog per viewer.
 - **A time zone per viewer** in the cog: UTC by default, this device's zone, or any name such as `Europe/Berlin`.
 - **Session meters** in the header: the session's context window, 5 hour quota and 7 day quota, as your status line
@@ -35,16 +37,20 @@ stream to it. You answer on it, per item.
 
 ## How it works
 
-The page is a published Artifact with its own small database. All content lives in that database, so Claude
-updates a card with one data write and never republishes the page, and what you type is stored at once and
-survives a reload. The page is private to you unless you share it.
+The page is served from your machine by a small server, one per project, on 127.0.0.1 only. Every card, item and
+transcript line is a file under `.claude/board/data/` in the project folder. The server is the only writer, so
+what you type and what Claude writes never overwrite each other. Claude reads and writes through `board.py`, a
+command line over the server. After `/board`, Claude runs `board.py wait` in the background: it ends, and wakes
+the session, when a reply waits on one of that session's cards.
+
+You never start or stop the server. `/board` starts it and opens the page once. It ends by itself after 30
+minutes with no page open and no waiter. A new server keeps the last one's address, so an open page reconnects by
+itself. It refuses requests from any other web page on your machine.
 
 ## Requirements
 
-- Claude Code with the Artifact tool, including page databases and artifact comments.
-- A claude.ai account that can publish artifacts.
-
-Without these the skill says so and keeps the work in chat.
+- Claude Code.
+- `python3` (standard library only) and a browser on the same machine.
 
 ## Install
 
@@ -59,19 +65,23 @@ Then run `/reload-plugins` in an open session, or start a new one. The command i
 ## Use
 
 - Ask for it: "open a board for this work", or `/board open`.
-- Answer on the page. Press "Tell Claude to read the board", or say "read the board" in the chat.
+- Answer on the page. While the header says "Claude is listening", your reply wakes the session. Otherwise say
+  "read the board" in the chat.
 - `/board <text>` opens a new work stream with that text as its first note.
 - `/board title <name>` changes the board's title. A new board takes the project folder's name.
 - `/board countdowns daily update 20, smoke 22` shows up to four countdowns in the header, to those UTC hours. A
-  new board has none, and the cog's "Countdowns" entry asks Claude for the same change.
-- `/board snapshot` writes `.claude/board/open.md`, `.claude/board/archived.md` and a full
-  `.claude/board/snapshot.json`. The snapshot is a copy for reading. The board stays the source of truth.
-- `/board restore <path to snapshot.json>` loads a snapshot into a new, empty board. It refuses a board that already
+  new board has none. The cog's "Countdowns" entry makes the same change from the page.
+- `/board snapshot` writes `.claude/board/open.md` and `.claude/board/archived.md` for reading, and a full
+  `.claude/board/snapshot.json` that `/board restore` can load. The data files stay the source of truth.
+- `/board restore <path to snapshot.json>` loads a snapshot into an empty board. It refuses a board that already
   has cards or items.
 
-The board's address is kept in `.claude/board.json` in the project folder, so a later session finds the same
-board. In a new session, `/board` reads the whole board, says what waits for you and starts watching it. If replies
-from the page cannot wake the new session yet, Claude asks you to paste the board's link once.
+`.claude/board.json` in the project folder marks the board as local and keeps its title and the home session's
+name, so a later session finds the same board. In a new session, `/board` says what waits for you and starts
+waiting for your replies.
+
+A board published on claude.ai by version 0.7 or older is moved here on `/board` when you agree: Claude takes a
+fresh snapshot of it and loads it into the local board. The old page is left as it is.
 
 ## Session meters
 
@@ -94,13 +104,16 @@ shows no meters.
 | File | What it is |
 |---|---|
 | `skills/board/SKILL.md` | The protocol Claude follows: the data model, how to write a card, how to read replies |
-| `skills/board/board.html` | The page: a generic renderer, published as it is |
-| `skills/board/snapshot.py` | Builds the snapshot files from the board's documents, and plans a restore from one |
+| `skills/board/board.html` | The page: a generic renderer, served as it is |
+| `skills/board/board_server.py` | The local server: serves the page, keeps the documents as files, sends live updates |
+| `skills/board/board.py` | The session's command line: reads, writes, the waiter, status, new cards, checks, snapshot, restore |
+| `skills/board/snapshot.py` | Writes the md files, and the snapshot of a claude.ai board when one is moved here |
 | `commands/board.md` | The `/board` command |
+| `tests/test_board.py` | Tests for the server and `board.py`: `python3 -m unittest discover -s tests` |
 
 ## Limits
 
 - The page cannot be previewed by Claude, so layout problems are reported by you.
-- A host may refuse the page's own attempts to wake Claude. The button and the chat phrase always work.
-- Desktop notifications from the page depend on the browser allowing them for an embedded page. The chime does
-  not.
+- The page opens only on the machine that runs the session. Access from a phone or another device is not part of
+  this version.
+- Desktop notifications from the page depend on the browser allowing them. The chime does not.

@@ -2,3 +2,4 @@
 plugins/bearings/.claude-plugin/types/
 plugins/bearings/tsconfig.json
 .DS_Store
+__pycache__/

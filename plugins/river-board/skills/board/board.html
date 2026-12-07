@@ -245,22 +245,22 @@ a { color: var(--accent); overflow-wrap: anywhere; }
   <header class="top">
     <h1 id="boardTitle">River Board</h1>
     <div class="headright">
+      <span class="hint" id="listening"></span>
       <div class="clock" id="clock"></div>
       <div class="meters" id="meters"></div>
       <div class="menuwrap">
         <button class="cog" id="cog" aria-label="Board settings" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
         <div class="menu" id="menu" hidden>
-          <button id="snapNow" hidden>Snapshot now</button>
-          <button id="titleOpen" hidden>Change title</button>
+          <button id="titleOpen">Change title</button>
           <form class="stack" id="titleForm" hidden>
             <input class="line" id="titleInput" type="text" maxlength="90" aria-label="New board title">
-            <div class="row"><button class="primary" type="submit">Send to Claude</button><button type="button" id="titleCancel">Cancel</button></div>
+            <div class="row"><button class="primary" type="submit">Save</button><button type="button" id="titleCancel">Cancel</button></div>
           </form>
-          <button id="clocksOpen" hidden>Countdowns</button>
+          <button id="clocksOpen">Countdowns</button>
           <form class="stack" id="clocksForm" hidden>
             <input class="line" id="clocksInput" type="text" maxlength="200" aria-label="Countdowns" placeholder="daily update 20, smoke 22">
             <div class="hint">A name and an hour for each, separated by commas. The hour is UTC, 0 to 23. At most four. An empty line removes them.</div>
-            <div class="row"><button class="primary" type="submit">Send to Claude</button><button type="button" id="clocksCancel">Cancel</button></div>
+            <div class="row"><button class="primary" type="submit">Save</button><button type="button" id="clocksCancel">Cancel</button></div>
           </form>
           <div class="sub">Theme</div>
           <div class="opts" id="themeOpts"><button class="opt" data-theme-choice="light">Light</button><button class="opt" data-theme-choice="dark">Dark</button><button class="opt" data-theme-choice="system">System</button></div>
@@ -274,6 +274,7 @@ a { color: var(--accent); overflow-wrap: anywhere; }
             <div class="err" id="tzErr" hidden></div>
           </form>
           <label class="check"><input type="checkbox" id="logShow"> Show the log</label>
+          <label class="check"><input type="checkbox" id="echoReplies"> Echo my replies in the chat</label>
           <div class="hint" id="menuHint"></div>
         </div>
       </div>
@@ -281,7 +282,7 @@ a { color: var(--accent); overflow-wrap: anywhere; }
   </header>
   <div class="bar">
     <div class="tally" id="tally"></div>
-    <div class="row"><button class="small" id="newStream">New work stream</button><button class="small" id="alerts">Alerts: off</button><button class="small" id="collapseAll">Collapse all</button><button class="small" id="expandAll">Expand all</button><span class="hint" id="tellHint"></span><button class="primary" id="tell" hidden>Tell Claude to read the board</button></div>
+    <div class="row"><button class="small" id="newStream">New work stream</button><button class="small" id="alerts">Alerts: off</button><button class="small" id="collapseAll">Collapse all</button><button class="small" id="expandAll">Expand all</button></div>
   </div>
   <div class="err" id="err" hidden></div>
   <form class="newform" id="newForm" hidden>
@@ -307,7 +308,7 @@ a { color: var(--accent); overflow-wrap: anywhere; }
 <script>
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = String(text); return e; };
 const COLLECTIONS = ["streams", "items", "log", "talk", "reads", "meta", "pins"];
-const state = { db: null, comments: null, canTell: "off", canWrite: true, viewerId: null, streams: [], items: [], log: [], talk: [], reads: [], meta: [], pins: [], loaded: 0, error: "", told: "" };
+const state = { db: null, canWrite: true, viewerId: null, streams: [], items: [], log: [], talk: [], reads: [], meta: [], pins: [], loaded: 0, error: "" };
 const drafts = {};          // key -> { reply, choice }
 const editing = new Set();  // sent items the operator reopened
 const tabs = {};            // stream id -> "updates" | "needs" | "talk" | "pins"
@@ -317,6 +318,10 @@ const talkAll = new Set();  // streams whose whole transcript is shown, not only
 let flipId = "";
 // A card just marked read keeps its place until the operator clicks outside it or opens another card.
 let heldRead = null;        // { id, rank }
+// The sessions whose waiter is connected to the board's server, and the home session, which owns the cards with no
+// owner. A reply wakes Claude at once only while the session that owns its card waits.
+let listening = { sessions: [], home: "" };
+function waits(session) { return !!session && listening.sessions.includes(session); }
 
 function pad(n) { return String(n).padStart(2, "0"); }
 
@@ -584,9 +589,8 @@ async function sendItem(item, patch, button) {
   if (button) button.disabled = true;
   try {
     await state.db.doc("items/" + item.id).update(Object.assign({ status: "answered", repliedAt: new Date().toISOString() }, patch));
-    delete drafts[item.id]; editing.delete(item.id); state.told = "";
+    delete drafts[item.id]; editing.delete(item.id);
     logTalk(item.stream, item.id, patch.choice === "done" ? "click" : "reply", [patch.choice, patch.reply].filter(Boolean).join("\n"));
-    tellSoon();
   } catch (e) { fail(e); }
 }
 
@@ -673,13 +677,14 @@ function updatesFace(s, f) {
   // The person's notes and Claude's answers are in the transcript. Here only a line while Claude has not read a note.
   const waitingNotes = f.mine.filter(i => i.askedBy === "you" && unseen(i)).length;
   if (waitingNotes) face.append(el("div", "wait", waitingNotes + (waitingNotes === 1 ? " note" : " notes") + " sent, waiting for Claude."));
+  if (s.owner) face.append(el("div", "wait", "Session " + s.owner + (waits(s.owner) ? " is listening." : " reads replies at its next turn.")));
   const dk = "ask:" + s.id;
   const ask = el("textarea"); ask.id = "ask-" + s.id; ask.placeholder = "Write to Claude about this stream: a question, a decision, a correction"; ask.setAttribute("aria-label", "Note on " + (s.title || s.id));
   ask.value = (drafts[dk] && drafts[dk].reply) || ""; ask.addEventListener("input", () => { drafts[dk] = { reply: ask.value }; });
   const b = el("button", null, "Send");
   b.addEventListener("click", async () => {
     const text = ask.value.trim(); if (!text) return; b.disabled = true;
-    try { await state.db.collection("items").add({ stream: s.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: new Date().toISOString() }); delete drafts[dk]; state.told = ""; logTalk(s.id, "", "note", text); tellSoon(); }
+    try { await state.db.collection("items").add({ stream: s.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: new Date().toISOString() }); delete drafts[dk]; logTalk(s.id, "", "note", text); }
     catch (e) { fail(e); }
   });
   const row = el("div", "row actions"); row.append(b);
@@ -824,10 +829,6 @@ function renderStream(s) {
   return card;
 }
 
-async function refreshTell() {
-  if (!state.comments) return;
-  try { state.canTell = await state.comments.canSendToClaude(); } catch (e) { state.canTell = "off"; }
-}
 function renderBar() {
   const all = state.streams.filter(s => !s.archived).map(s => facts(s));
   const need = all.reduce((n, f) => n + f.open.length, 0);
@@ -838,10 +839,7 @@ function renderBar() {
   add(need, need === 1 ? "item needs you" : "items need you"); add(unread, unread === 1 ? "stream has news" : "streams have news"); add(sent, "sent, waiting for Claude");
   try { document.title = (need ? "(" + need + ") " : "") + boardTitle(); } catch (e) {}
   document.getElementById("boardTitle").textContent = boardTitle();
-  const btn = document.getElementById("tell"), hint = document.getElementById("tellHint");
-  const fresh = state.items.filter(i => unseen(i) && !editing.has(i.id)).length;
-  btn.hidden = !(state.comments && state.canTell === "available" && fresh > 0);
-  hint.textContent = state.told && fresh > 0 ? state.told : fresh > 0 && btn.hidden ? "Say \"read the board\" in the chat to hand these over." : "";
+  document.getElementById("listening").textContent = waits(listening.home) ? "Claude is listening" : "Claude reads replies at its next turn";
 }
 
 function render() {
@@ -865,33 +863,13 @@ function render() {
   window.scrollTo(0, y);
 }
 
-// Telling Claude. A press of the button always works where the host allows it. The page also tries by itself:
-// right after a send when nothing was told in the last 5 minutes, and every 5 minutes while replies wait. The
-// host may refuse a send that does not come from a click, so the button and the chat phrase stay as fallbacks.
-let lastTold = 0;
-try { lastTold = Number(localStorage.getItem("board-told") || 0); } catch (e) {}
 // A reply Claude has not read yet: Claude stamps seenAt on an item when it reads the reply.
-function unseen(i) { return i.status === "answered" && !(i.seenAt && String(i.seenAt) >= String(i.repliedAt || "")); }
-function waiting() { return state.items.filter(i => unseen(i) && Date.parse(i.repliedAt || 0) > lastTold); }
-async function tellClaude(byHand) {
-  const n = state.items.filter(unseen).length;
-  if (!n || !state.comments) return false;
-  try {
-    if (await state.comments.canSendToClaude() !== "available") return false;
-    const anchor = await state.comments.anchorFor(document.getElementById("tell"));
-    await state.comments.sendToClaude({ anchor, text: "Read the board: " + n + " replies are waiting in the items collection." });
-    lastTold = Date.now(); try { localStorage.setItem("board-told", String(lastTold)); } catch (e) {}
-    state.told = byHand ? "Sent to Claude. One press is enough." : "Claude was told at " + showTime(lastTold, "time") + " " + zoneLabel(lastTold) + ".";
-    return true;
-  } catch (e) { if (byHand) state.told = "Could not reach Claude from here. Say \"read the board\" in the chat."; return false; }
+// Times are compared as times, since the page writes milliseconds and the session does not.
+function unseen(i) {
+  if (i.status !== "answered") return false;
+  const seen = logTime(i.seenAt), replied = logTime(i.repliedAt);
+  return isNaN(seen) || (!isNaN(replied) && replied > seen);
 }
-function tellSoon() { if (Date.now() - lastTold > 300000) tellClaude(false).then(ok => { if (ok) render(); }); }
-setInterval(() => { if (waiting().length && Date.now() - lastTold > 300000) tellClaude(false).then(ok => { if (ok) render(); }); }, 300000);
-document.getElementById("tell").addEventListener("click", async (ev) => {
-  const btn = ev.currentTarget; btn.disabled = true;
-  await tellClaude(true); render();
-  setTimeout(() => { btn.disabled = false; }, 60000);
-});
 
 // Alerts: a short chime, and a desktop notification where the browser allows one, when a new item needs the
 // operator while this tab is not in front. Sound needs one click on the page after each load.
@@ -935,19 +913,16 @@ document.getElementById("alerts").addEventListener("click", () => {
 });
 document.addEventListener("click", () => { if (alerts.on) armSound(); });
 
-// Settings menu. "Snapshot now", "Change title" and "Countdowns" send a request to Claude the same way as the tell
-// button: a comment sent to Claude, whose text starts with "Board request:". The theme and the colours are this
-// viewer's own choice.
+// Settings menu. "Change title" and "Countdowns" write meta/board from the page, each with a log line, and "Echo my
+// replies in the chat" writes meta/board.echoReplies. The theme and the colours are this viewer's own choice.
 const menu = document.getElementById("menu"), cog = document.getElementById("cog"), menuHint = document.getElementById("menuHint");
 const titleForm = document.getElementById("titleForm"), titleInput = document.getElementById("titleInput");
-const snapNow = document.getElementById("snapNow"), titleOpen = document.getElementById("titleOpen");
+const titleOpen = document.getElementById("titleOpen");
 const clocksOpen = document.getElementById("clocksOpen"), clocksForm = document.getElementById("clocksForm"), clocksInput = document.getElementById("clocksInput");
+const echoBox = document.getElementById("echoReplies");
 function showMenu(open) {
   menu.hidden = !open; cog.setAttribute("aria-expanded", String(open));
-  // The requests show only to a viewer who can send to Claude, like the tell button.
-  const canSend = !!state.comments && state.canTell === "available";
-  snapNow.hidden = !canSend; titleOpen.hidden = !canSend; clocksOpen.hidden = !canSend;
-  if (!open || !canSend) { titleForm.hidden = true; clocksForm.hidden = true; }
+  if (!open) { titleForm.hidden = true; clocksForm.hidden = true; }
   // A closed menu forgets a time zone name that was typed but not applied.
   if (!open) { menuHint.textContent = ""; showTzChoice(); }
 }
@@ -955,24 +930,21 @@ cog.addEventListener("click", () => showMenu(menu.hidden));
 document.addEventListener("click", (ev) => { if (!menu.hidden && !ev.target.closest(".menuwrap")) showMenu(false); });
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !menu.hidden) { showMenu(false); cog.focus(); } });
 
-async function requestFromClaude(text, chatFallback, button) {
-  button.disabled = true;
-  let sent = false;
-  try {
-    if (state.comments && await state.comments.canSendToClaude() === "available") {
-      const anchor = await state.comments.anchorFor(cog);
-      await state.comments.sendToClaude({ anchor, text });
-      sent = true;
-    }
-  } catch (e) {}
-  menuHint.textContent = sent ? "Sent to Claude." : "Could not reach Claude from here. Type " + chatFallback + " in the chat.";
-  // One request a minute, like the tell button, so repeated clicks do not open several threads.
-  setTimeout(() => { button.disabled = false; }, 60000);
-  return sent;
+async function updateMeta(fields) {
+  const ref = state.db.doc("meta/board");
+  if ((await ref.get()).exists) await ref.update(fields); else await ref.set(fields);
 }
-snapNow.addEventListener("click", (ev) => {
-  requestFromClaude("Board request: snapshot. Write the snapshot files now.", "/board snapshot", ev.currentTarget);
-});
+async function saveMeta(fields, logText, button) {
+  button.disabled = true;
+  let saved = false;
+  try {
+    await updateMeta(fields);
+    await state.db.collection("log").add({ at: new Date().toISOString(), text: logText });
+    saved = true; menuHint.textContent = "Saved.";
+  } catch (e) { menuHint.textContent = "Could not save: " + (e && e.message || "unknown error") + "."; }
+  button.disabled = false;
+  return saved;
+}
 titleOpen.addEventListener("click", () => {
   titleForm.hidden = !titleForm.hidden; clocksForm.hidden = true; menuHint.textContent = "";
   if (!titleForm.hidden) { titleInput.value = boardTitle(); titleInput.focus(); titleInput.select(); }
@@ -981,12 +953,25 @@ document.getElementById("titleCancel").addEventListener("click", () => { titleFo
 titleForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const name = titleInput.value.trim(); if (!name) return;
-  const sent = await requestFromClaude("Board request: change the title to: " + name, "/board title " + name, titleForm.querySelector("button[type=submit]"));
-  if (sent) titleForm.hidden = true;
+  if (await saveMeta({ title: name }, "Title changed to: " + name, titleForm.querySelector("button[type=submit]"))) titleForm.hidden = true;
 });
-// The countdowns as one line, for example "daily update 20, smoke 22". The page writes nothing: Claude sets them.
+// The countdowns as one line, for example "daily update 20, smoke 22".
 function clocksLine() {
   return (boardMeta().clocks || []).slice(0, 4).filter(k => k && typeof k.utcHour === "number").map(k => String(k.label || "") + " " + k.utcHour).join(", ");
+}
+// Read as the skill's "Countdowns" says: parts split at the commas, the last word of a part is its UTC hour (0 to 23),
+// the words before it the label, at most four parts. An empty line gives no countdowns. A line that does not read gives null.
+function parseClocks(line) {
+  if (!line) return [];
+  const parts = line.split(",").map(p => p.trim());
+  if (parts.length > 4) return null;
+  const clocks = [];
+  for (const part of parts) {
+    const words = part.split(/\s+/), hour = words.pop();
+    if (!words.length || !words[0] || !/^\d{1,2}$/.test(hour) || Number(hour) > 23) return null;
+    clocks.push({ label: words.join(" "), utcHour: Number(hour) });
+  }
+  return clocks;
 }
 clocksOpen.addEventListener("click", () => {
   clocksForm.hidden = !clocksForm.hidden; titleForm.hidden = true; menuHint.textContent = "";
@@ -995,9 +980,17 @@ clocksOpen.addEventListener("click", () => {
 document.getElementById("clocksCancel").addEventListener("click", () => { clocksForm.hidden = true; });
 clocksForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const line = clocksInput.value.trim();
-  const sent = await requestFromClaude("Board request: set the countdowns to: " + line, line ? "/board countdowns " + line : "/board countdowns", clocksForm.querySelector("button[type=submit]"));
-  if (sent) clocksForm.hidden = true;
+  const line = clocksInput.value.trim(), clocks = parseClocks(line);
+  if (!clocks) { menuHint.textContent = "The countdowns stay as they were. Write a name and an hour for each, separated by commas, at most four, for example: daily update 20, smoke 22."; return; }
+  if (await saveMeta({ clocks }, line ? "Countdowns set to: " + line : "Countdowns removed.", clocksForm.querySelector("button[type=submit]"))) clocksForm.hidden = true;
+});
+// Off when absent. Claude reads it at every reply.
+function showEcho() { echoBox.checked = boardMeta().echoReplies === true; }
+echoBox.addEventListener("change", async () => {
+  echoBox.disabled = true;
+  try { await updateMeta({ echoReplies: echoBox.checked }); menuHint.textContent = "Saved."; }
+  catch (e) { menuHint.textContent = "Could not save: " + (e && e.message || "unknown error") + "."; showEcho(); }
+  echoBox.disabled = false;
 });
 
 // Theme: light, dark, or system (follow the device). Kept per viewer in this browser.
@@ -1171,9 +1164,9 @@ logFold.addEventListener("toggle", () => {
 });
 
 // The next card number: one more than the counter meta/board.lastNo. The counter is written before the card, so a
-// failure in between wastes a number and never gives one twice. The page's store has no versioned write, so a short
-// lease on meta/board keeps two open pages from taking the same number at once, and the number also stays above
-// every card number this page already sees, in case a session took one a moment ago.
+// failure in between wastes a number and never gives one twice. The counter write is pinned to the version read, so
+// a number the session or another page took in between makes it fail and try again. A short lease on meta/board
+// keeps two open pages from trying at once, and the number also stays above every card number this page sees.
 const leaseHolder = "page-" + Math.random().toString(36).slice(2);
 async function takeNumber() {
   const ref = state.db.doc("meta/board");
@@ -1186,7 +1179,7 @@ async function takeNumber() {
       const counter = snap.exists && Number.isInteger(snap.data().lastNo) ? snap.data().lastNo : 0;
       const highest = state.streams.reduce((n, s) => hasNumber(s) ? Math.max(n, s.no) : n, 0);
       const no = Math.max(counter, highest) + 1;
-      if (snap.exists) await ref.update({ lastNo: no }); else await ref.set({ lastNo: no });
+      if (snap.exists) await ref.update({ lastNo: no }, { ifVersion: snap.version }); else await ref.set({ lastNo: no });
       return no;
     } catch (e) { if (attempt === 6) throw e; }
   }
@@ -1206,8 +1199,8 @@ newForm.addEventListener("submit", async (ev) => {
     const no = await takeNumber();
     const ref = await state.db.collection("streams").add({ no, title, state: "idle", createdBy: "you", order: 0.1, summary: "Opened by you. Waiting for Claude to pick it up.", updated: at.slice(5, 16).replace("T", " "), updatedAt: at, readAt: at });
     await state.db.collection("items").add({ stream: ref.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: at });
-    logTalk(ref.id, "", "note", text); tellSoon();
-    expanded[ref.id] = true; tabs[ref.id] = "updates"; state.told = "";
+    logTalk(ref.id, "", "note", text);
+    expanded[ref.id] = true; tabs[ref.id] = "updates";
     document.getElementById("nsTitle").value = ""; document.getElementById("nsText").value = ""; newForm.hidden = true;
   } catch (e) { fail(e); }
   btn.disabled = false;
@@ -1253,12 +1246,12 @@ pinSel.addEventListener("click", () => {
 });
 
 function start() {
-  const timer = setTimeout(() => { if (state.loaded < COLLECTIONS.length) { state.error = "The board's store did not answer. Reload the page, or sign in to claude.ai."; render(); } }, 10000);
+  const timer = setTimeout(() => { if (state.loaded < COLLECTIONS.length) { state.error = "The board's store did not answer. Reload the page, or run /board in the session."; render(); } }, 10000);
   const seen = new Set();
   const watch = (name) => state.db.collection(name).onSnapshot(snap => {
     state[name] = snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
     if (name === "items") noticeNew();
-    if (name === "meta") tick();
+    if (name === "meta") { tick(); showEcho(); }
     if (!seen.has(name)) { seen.add(name); state.loaded++; }
     if (state.loaded >= COLLECTIONS.length) { clearTimeout(timer); if (state.error.startsWith("The board")) state.error = ""; }
     render();
@@ -1268,7 +1261,7 @@ function start() {
 (async () => {
   const use = window.claude && window.claude.use;
   state.db = use ? await window.claude.use("db") : null;
-  if (!state.db) { state.error = "This view cannot reach the board's store. Open it signed in on claude.ai."; state.loaded = COLLECTIONS.length; render(); return; }
+  if (!state.db) { state.error = "This view cannot reach the board's store. Open it from the address /board gives."; state.loaded = COLLECTIONS.length; render(); return; }
   start();
   // Pin controls show unless the platform says this viewer cannot write. No answer keeps them, and a refused write decides.
   window.claude.use("user").then(async (user) => {
@@ -1277,8 +1270,7 @@ function start() {
     state.viewerId = await user.id();
     render();
   }).catch(() => {});
-  state.comments = await window.claude.use("comments");
-  await refreshTell(); render();
-  setInterval(async () => { const before = state.canTell; await refreshTell(); if (before !== state.canTell) renderBar(); }, 60000);
+  // Whether a waiter of the session is connected, so a reply wakes Claude at once.
+  if (window.board) window.board.onListening(now => { listening = now; render(); });
 })();
 </script>

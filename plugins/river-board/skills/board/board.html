@@ -2,6 +2,8 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
+/* The hidden attribute must win over any display rule below. The claude.ai host used to supply this rule. */
+[hidden] { display: none !important; }
 /* Layout: one column of work stream cards. A card has two faces, Updates and Needs you. Cards that wait for the
    operator come first, cards with unread news second, the rest in their own order. The log closes the page. */
 :root {

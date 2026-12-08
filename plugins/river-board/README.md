@@ -32,6 +32,7 @@ stream to it. You answer on it, per item.
   system theme for your own view.
 - **Colour palettes**: Slate, Paper, Ocean or Contrast, each with a light and a dark set, chosen in the cog per viewer.
 - **A time zone per viewer** in the cog: UTC by default, this device's zone, or any name such as `Europe/Berlin`.
+- **Times in card text** written as `HH:MM UTC` show in your zone, with the written time on hover.
 - **Session meters** in the header: the session's context window, 5 hour quota and 7 day quota, as your status line
   shows them, if you add one line to your status line script (see below).
 

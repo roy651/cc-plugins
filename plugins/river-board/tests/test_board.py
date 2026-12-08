@@ -33,9 +33,9 @@ sys.path.insert(0, str(SKILL))
 import board  # noqa: E402
 
 
-def page_function(name):
-    """The source of one function of board.html, found by counting braces from its declaration."""
-    html = PAGE.read_text()
+def page_function(name, html=None):
+    """The source of one function of board.html (or of the given page), found by counting braces from its declaration."""
+    html = PAGE.read_text() if html is None else html
     start = html.index("function " + name + "(")
     start = html.rindex("\n", 0, start) + 1
     depth, index = 0, html.index("{", start)
@@ -424,6 +424,135 @@ sources.last.onerror();
 console.log(JSON.stringify(seen.slice(1)));
 """
         self.assertEqual(self.run_node(script), [{"sessions": ["home"], "home": "home"}, {"sessions": [], "home": "home"}])
+
+    # A stand-in document: elements keep their children, strings are text nodes. Enough for the page's text helpers.
+    # `shape` turns nodes into JSON: a string for text, [tag, class, text, title] for an element.
+    FAKE_DOM = """
+class FakeNode {
+  constructor(tag) { this.tag = tag; this.className = ""; this.title = ""; this.children = []; }
+  append(...nodes) {
+    for (const n of nodes) for (const c of n instanceof FakeNode && n.tag === "#fragment" ? n.children : [n]) { if (c instanceof FakeNode) c.parent = this; this.children.push(c); }
+  }
+  set textContent(text) { this.children = [String(text)]; }
+  get textContent() { return textOf(this); }
+  addEventListener() {}
+  querySelectorAll(selector) {  // ".name" only
+    const found = [];
+    const walk = (n) => { for (const c of n.children) if (c instanceof FakeNode) { if (c.className.split(" ").includes(selector.slice(1))) found.push(c); walk(c); } };
+    walk(this); return found;
+  }
+  replaceWith(text) { this.parent.children.splice(this.parent.children.indexOf(this), 1, String(text)); }
+}
+globalThis.document = { createElement: (tag) => new FakeNode(tag), createDocumentFragment: () => new FakeNode("#fragment") };
+const textOf = (n) => typeof n === "string" ? n : n.children.map(textOf).join("");
+const shape = (n) => n.children.map(c => typeof c === "string" ? c : [c.tag, c.className, textOf(c), c.title]).filter(c => c !== "");
+let tzChoice = "UTC", zone = "UTC", zoneFormat = null, zoneLabelFormat = null;
+const deviceZone = "UTC";
+"""
+
+    def page_helpers(self, html=None):
+        names = ["zoneName", "applyZone", "logTime", "showTime", "zoneLabel", "zoneTimes", "selectionText"]
+        html = PAGE.read_text() if html is None else html
+        el_line = next(line for line in html.splitlines() if line.startswith("const el = "))
+        return self.FAKE_DOM + el_line + "\n" + "\n".join(page_function(name, html) for name in names) + "\n"
+
+    def run_page_code(self, script):
+        """Runs page code under node with no server. The locale is fixed so zone names read the same everywhere."""
+        result = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30, env=dict(os.environ, LC_ALL="en_US.UTF-8"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def test_page_shows_text_times_in_the_chosen_zone(self):
+        script = self.page_helpers() + """
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);  // today is 2026-12-08 in UTC
+const run = (choice, text) => { applyZone(choice); return shape(zoneTimes(text)); };
+console.log(JSON.stringify([
+  run("Asia/Jerusalem", "done at 13:54 UTC today"),
+  run("Asia/Jerusalem", "12-07 13:54 UTC"),
+  run("Asia/Jerusalem", "2026-12-07 13:54 UTC"),
+  run("Asia/Jerusalem", "window 20:00 to 23:00 UTC."),
+  run("Asia/Jerusalem", "23:30 UTC"),
+  run("America/Los_Angeles", "03:00 UTC"),
+  run("America/Los_Angeles", "01-01 03:00 UTC"),
+  run("UTC", "12-07 13:54 UTC"),
+  run("Asia/Jerusalem", "13:54 and 12-07 13:54 local"),
+  run("Asia/Jerusalem", "25:00 UTC, 12:75 UTC, 13-01 10:00 UTC"),
+  run("Asia/Jerusalem", "<b>x</b> 13:54 UTC"),
+  run("Asia/Jerusalem", "at 2026-12-07T13:54 UTC, v12:00 UTC"),
+  run("Asia/Jerusalem", "between 13:00 and 15:00 UTC"),
+  run("Asia/Jerusalem", "12-07 20:00 to 12-08 02:00 UTC"),
+  run("Asia/Jerusalem", "20:00\u201323:00 UTC"),
+  run("Asia/Jerusalem", "at 13:00 local. Then 15:00 UTC"),
+  run("Asia/Jerusalem", "12:00 UTC+2"),
+]));
+"""
+        self.assertEqual(self.run_page_code(script), [
+            ["done at ", ["span", "ztime", "15:54 GMT+2", "13:54 UTC"], " today"],
+            [["span", "ztime", "12-07 15:54 GMT+2", "12-07 13:54 UTC"]],
+            [["span", "ztime", "2026-12-07 15:54 GMT+2", "2026-12-07 13:54 UTC"]],
+            ["window ", ["span", "ztime", "22:00 to 01:00 GMT+2 (+1 day)", "20:00 to 23:00 UTC"], "."],
+            [["span", "ztime", "01:30 GMT+2 (+1 day)", "23:30 UTC"]],
+            [["span", "ztime", "19:00 PST (-1 day)", "03:00 UTC"]],
+            [["span", "ztime", "12-31 19:00 PST", "01-01 03:00 UTC"]],
+            ["12-07 13:54 UTC"],
+            ["13:54 and 12-07 13:54 local"],
+            ["25:00 UTC, 12:75 UTC, 13-01 10:00 UTC"],
+            ["<b>x</b> ", ["span", "ztime", "15:54 GMT+2", "13:54 UTC"]],
+            ["at 2026-12-07T13:54 UTC, v12:00 UTC"],
+            ["between 13:00 and 15:00 UTC"],
+            ["12-07 20:00 to 12-08 02:00 UTC"],
+            ["20:00\u201323:00 UTC"],
+            ["at 13:00 local. Then ", ["span", "ztime", "17:00 GMT+2", "15:00 UTC"]],
+            ["12:00 UTC+2"],
+        ])
+
+    def test_page_has_no_regex_lookbehind(self):
+        """Safari before 16.4 cannot parse a lookbehind, and one in the page's script stops the whole page."""
+        self.assertNotIn("(?<", PAGE.read_text())
+
+    def test_page_selection_pin_keeps_the_written_time(self):
+        script = self.page_helpers() + """
+applyZone("Asia/Jerusalem");
+// A selection over a whole line, and one that starts inside a converted time (a partial clone of its span).
+const line = document.createElement("div"); line.append(zoneTimes("done 12-07 13:54 UTC today"));
+const partial = document.createElement("span"); partial.className = "ztime"; partial.title = "12-07 13:54 UTC"; partial.textContent = ":54 GMT+2";
+const tail = document.createDocumentFragment(); tail.append(partial, " today");
+const selection = (contents, shown) => ({ getRangeAt: () => ({ cloneContents: () => contents }), toString: () => shown });
+const plain = document.createDocumentFragment(); plain.append("no times here");
+console.log(JSON.stringify([
+  selectionText(selection(line, textOf(line))),
+  selectionText(selection(tail, ":54 GMT+2 today")),
+  selectionText(selection(plain, "no times here")),
+]));
+"""
+        self.assertEqual(self.run_page_code(script), ["done 12-07 13:54 UTC today", "12-07 13:54 UTC today", "no times here"])
+
+    def test_page_converts_card_text_but_not_notes_or_code(self):
+        """The served page and the card as the page reads it: the summary and a paragraph convert, the note and the
+        code block are never passed to zoneTimes. No browser is involved."""
+        self.start_server()
+        written = "12-07 13:54 UTC"
+        blocks = [{"t": "p", "v": "p " + written}, {"t": "note", "v": "note " + written}, {"t": "code", "v": "code " + written}]
+        self.write({"op": "set", "collection": "streams", "doc_id": "s1", "data": {"title": "Times", "summary": "summary " + written, "blocks": blocks}})
+        page = self.call("GET", "/", token="")[1].decode()
+        card = self.call("GET", "/api/docs/streams/s1")[1]["data"]
+        names = ["richText", "rich", "renderBlocks", "copyButton", "pathAtStart", "trimUrl", "webLink", "pathChip", "blockText", "tableParts"]
+        consts = [line for line in page.splitlines() if line.startswith(("const FILE_EXT", "const WORD", "const PATH_START"))]
+        script = self.page_helpers(page) + "\n".join(consts) + "\n" + "\n".join(page_function(name, page) for name in names) + """
+const card = """ + json.dumps(card) + """;
+applyZone("Asia/Jerusalem");
+const passed = [];
+const realZoneTimes = zoneTimes;
+zoneTimes = (text) => { passed.push(text); return realZoneTimes(text); };
+const summary = textOf(zoneTimes(card.summary));
+passed.length = 0;
+const box = renderBlocks(card.blocks);
+console.log(JSON.stringify({ summary, blocks: box.children.map(textOf), passed }));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["summary"], "summary 12-07 15:54 GMT+2")
+        self.assertEqual(result["blocks"], ["p 12-07 15:54 GMT+2", "note " + written + "Copy", "code " + written + "Copy"])
+        self.assertEqual(result["passed"], ["p " + written])
 
 
 class CliTest(BoardTest):

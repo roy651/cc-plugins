@@ -234,6 +234,9 @@ change.
   whose `at` it cannot read under "No time" at the end of the log.
 - Always write times as ISO UTC (`at`, `updatedAt`, `seenAt`, the meters), never a local time. Each viewer picks a
   time zone in the cog and the page converts for them. In the chat and in card text, keep saying UTC.
+- In card and item text, write a time as `HH:MM UTC`, with `MM-DD` before it when the day matters, so the page can
+  show it in the viewer's zone. A range is written `HH:MM to HH:MM UTC`; other shapes stay as written on the page.
+- A countdown label names the event only, without an hour: `daily update`, not `daily update 20:00 UTC`.
 - The log at the bottom of the page is a timeline the page builds from every card's transcript (`talk`) and the
   `log` lines, newest first, one short line each. The session keeps it current by writing `talk` lines as it
   already must, and writes nothing else for it. Never write a `log` line for something that happens on a card.

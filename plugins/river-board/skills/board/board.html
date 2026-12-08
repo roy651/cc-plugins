@@ -230,6 +230,7 @@ a { color: var(--accent); overflow-wrap: anywhere; }
 .pathchip code { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
 .pathchip button { font-size: 11px; padding: 0 6px; border: 0; background: none; color: var(--muted); }
 .pathchip button:hover { color: var(--fg); }
+.ztime { border-bottom: 1px dotted var(--muted); }
 .pinrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: start; border-radius: 4px; }
 .pinbtn { display: inline-flex; border: 0; background: none; padding: 2px 4px; color: var(--muted); opacity: 0.45; }
 .pinbtn svg { width: 14px; height: 14px; }
@@ -376,6 +377,52 @@ function stamp(x) {
   const text = String(x.updated || "");
   return text && zone !== "UTC" ? text + " UTC" : text;
 }
+// Times written in text as "HH:MM UTC", also with "MM-DD" or "YYYY-MM-DD" before them, or as a range
+// "HH:MM to HH:MM UTC", shown in the chosen zone, with the written text as the tooltip. A missing date is today's UTC
+// date, a missing year this UTC year. A time shown without a date is marked "(+1 day)" or "(-1 day)" when it falls on
+// another day in the chosen zone. A range that ends before it starts ends the next day. A value that is not a time,
+// and every time while the zone is UTC, stays as written. Returns text nodes and spans, never markup.
+// Also left as written, since converting them would give a wrong time: a time glued to the text before it
+// (2026-12-07T13:54 UTC, v12:00 UTC, 20:00–23:00 UTC), "UTC+2", and a time with another bare time before it in the
+// same sentence (between 13:00 and 15:00 UTC), which is likely the other end of a range written in another shape.
+// No regex lookbehind: Safari before 16.4 cannot parse one, and the whole page would fail.
+function zoneTimes(text) {
+  const s = text == null ? "" : String(text); const frag = document.createDocumentFragment();
+  if (zone === "UTC") { frag.append(s); return frag; }
+  const TEXT_TIME = /(?:(?:(\d{4})-)?(\d{2})-(\d{2}) )?(\d{2}):(\d{2})(?: to (\d{2}):(\d{2}))? UTC(?!\w|[+-]\d)/g;
+  const now = new Date(Date.now());
+  let last = 0;
+  for (const m of s.matchAll(TEXT_TIME)) {
+    const [written, year, month, day, startHour, startMinute, endHour, endMinute] = m;
+    if (/[\p{L}\d:\-–—]/u.test(s.charAt(m.index - 1))) continue;
+    const before = s.slice(last, m.index);
+    const sentenceEnds = [...before.matchAll(/[.;]|: /g)];
+    const sentence = sentenceEnds.length ? before.slice(sentenceEnds[sentenceEnds.length - 1].index + 1) : before;
+    if (/(?:^|[^\d:])\d{1,2}:\d{2}(?!\d| UTC)/.test(sentence)) continue;
+    const fits = (hour, minute) => Number(hour) < 24 && Number(minute) < 60;
+    if (!fits(startHour, startMinute) || (endHour && !fits(endHour, endMinute))) continue;
+    const date = [year ? Number(year) : now.getUTCFullYear(), month ? Number(month) - 1 : now.getUTCMonth(), day ? Number(day) : now.getUTCDate()];
+    const dayStart = new Date(Date.UTC(...date));
+    if (dayStart.getUTCMonth() !== date[1] || dayStart.getUTCDate() !== date[2]) continue;  // 13-01, 02-30
+    const start = Date.UTC(...date, Number(startHour), Number(startMinute));
+    let end = endHour ? Date.UTC(...date, Number(endHour), Number(endMinute)) : null;
+    if (end !== null && end < start) end += 86400000;
+
+    const writtenDay = dayStart.toISOString().slice(0, 10);
+    const show = (ms) => year ? showTime(ms, "day") + " " + showTime(ms, "time") : month ? showTime(ms, "stamp") : showTime(ms, "time");
+    const mark = (ms) => {
+      if (month) return "";
+      const local = showTime(ms, "day");
+      return local > writtenDay ? " (+1 day)" : local < writtenDay ? " (-1 day)" : "";
+    };
+    const label = " " + zoneLabel(end === null ? start : end);
+    const shown = end === null ? show(start) + label + mark(start) : show(start) + mark(start) + " to " + show(end) + label + mark(end);
+    const span = el("span", "ztime", shown); span.title = written;
+    frag.append(s.slice(last, m.index), span);
+    last = m.index + written.length;
+  }
+  frag.append(s.slice(last)); return frag;
+}
 
 function nextUtc(hour) {
   const now = new Date(); const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour));
@@ -481,18 +528,22 @@ function pathChip(path) {
   });
   chip.append(code, b); return chip;
 }
-function richText(text, withChips) {
+// withTimes: times written as "HH:MM UTC" show in the chosen zone (zoneTimes). Off where text is meant to be copied.
+function richText(text, withChips, withTimes) {
   const s = text == null ? "" : String(text); const frag = document.createDocumentFragment(); let last = 0;
+  const plain = (piece) => withTimes ? zoneTimes(piece) : piece;
   for (const m of s.matchAll(WORD)) {
     const isUrl = /^https?:\/\//i.test(m[0]);
     const token = isUrl ? trimUrl(m[0]) : withChips ? pathAtStart(m[0]) : "";
     if (!token) continue;
-    frag.append(s.slice(last, m.index), isUrl ? webLink(token) : pathChip(token));
+    frag.append(plain(s.slice(last, m.index)), isUrl ? webLink(token) : pathChip(token));
     last = m.index + token.length;
   }
-  frag.append(s.slice(last)); return frag;
+  frag.append(plain(s.slice(last))); return frag;
 }
-function rich(tag, cls, text) { const e = el(tag, cls); e.append(richText(text, true)); return e; }
+function rich(tag, cls, text) { const e = el(tag, cls); e.append(richText(text, true, true)); return e; }
+// An element holding text with its times shown in the chosen zone, for text shown without links or chips.
+function timed(tag, cls, text) { const e = el(tag, cls); e.append(zoneTimes(text)); return e; }
 
 // A table may come as head and rows, or as v: [[header cells], [row cells], ...] with no head or rows.
 function tableParts(b) { const fromV = !b.head && !b.rows && Array.isArray(b.v); return { head: fromV ? b.v[0] : b.head, rows: (fromV ? b.v.slice(1) : b.rows) || [] }; }
@@ -622,13 +673,13 @@ function renderItem(item) {
   if (Array.isArray(item.options) && item.options.length) {
     const opts = el("div", "opts");
     for (const o of item.options) {
-      const b = el("button", "opt", o); b.setAttribute("aria-pressed", String(d.choice === o));
+      const b = timed("button", "opt", o); b.setAttribute("aria-pressed", String(d.choice === o));
       b.addEventListener("click", () => { d.choice = d.choice === o ? "" : o; render(); });
       opts.append(b);
     }
     card.append(opts);
   }
-  if (item.recommend) card.append(el("div", "rec", "Claude recommends: " + item.recommend));
+  if (item.recommend) card.append(timed("div", "rec", "Claude recommends: " + item.recommend));
   const ta = el("textarea"); ta.id = "reply-" + item.id; ta.placeholder = "Anything you want to say on this, also something the card does not ask"; ta.value = d.reply;
   ta.setAttribute("aria-label", "Reply to: " + (item.title || ""));
   ta.addEventListener("input", () => { d.reply = ta.value; });
@@ -668,12 +719,12 @@ function updatesFace(s, f) {
     row.append(b, el("span", "wait", "Marks everything below as read.")); 
     const fresh = state.talk.filter(t => t.stream === s.id && t.who === "claude" && String(t.at || "") > f.readAt).sort((a, b) => String(a.at).localeCompare(String(b.at)));
     const box = el("div", "newbox"); box.append(el("div", "sub", "New since you last read"));
-    if (fresh.length) { const ul = el("ul"); for (const t of fresh) { const li = el("li"); li.append(el("time", null, showTime(t.at, "time") + " " + zoneLabel(logTime(t.at))), richText(" " + (t.text || ""), true)); ul.append(li); } box.append(ul); }
-    else if (s.news) box.append(el("p", null, s.news));
+    if (fresh.length) { const ul = el("ul"); for (const t of fresh) { const li = el("li"); li.append(el("time", null, showTime(t.at, "time") + " " + zoneLabel(logTime(t.at))), richText(" " + (t.text || ""), true, true)); ul.append(li); } box.append(ul); }
+    else if (s.news) box.append(timed("p", null, s.news));
     box.append(row); face.append(box);
   }
   const kv = el("dl", "kv");
-  for (const [k, v] of [["Running", s.running], ["Blocked on", s.blocked], ["Next", s.next]]) if (v) kv.append(el("dt", null, k), el("dd", null, v));
+  for (const [k, v] of [["Running", s.running], ["Blocked on", s.blocked], ["Next", s.next]]) if (v) kv.append(el("dt", null, k), timed("dd", null, v));
   if (kv.children.length) face.append(kv);
   if (Array.isArray(s.blocks) && s.blocks.length) face.append(renderBlocks(s.blocks, { stream: s.id }));
   // The person's notes and Claude's answers are in the transcript. Here only a line while Claude has not read a note.
@@ -716,7 +767,8 @@ function talkFace(s) {
     const item = t.item ? state.items.find(i => i.id === t.item) : null;
     const d = el("div", "said" + (t.who === "claude" ? " claude" : ""));
     const who = el("div", "who"); who.append(el("b", null, t.who === "claude" ? "Claude" : "You"));
-    who.append(document.createTextNode(" · " + showTime(t.at, "stamp") + " " + zoneLabel(logTime(t.at)) + " · " + (kinds[t.kind] || t.kind || "") + (item && t.who !== "claude" ? " on: " + (item.title || "") : "")));
+    who.append(document.createTextNode(" · " + showTime(t.at, "stamp") + " " + zoneLabel(logTime(t.at)) + " · " + (kinds[t.kind] || t.kind || "") + (item && t.who !== "claude" ? " on: " : "")));
+    if (item && t.who !== "claude") who.append(zoneTimes(item.title || ""));
     d.append(who, rich("div", "txt", t.text || "")); box.append(pinnable(d, s.id, { from: "talk", talk: t.id }, t.text || ""));
   }
   face.append(box); return face;
@@ -753,7 +805,7 @@ function pinsFace(s) {
   if (!mine.length) face.append(el("div", "empty", state.canWrite ? "No pins yet. Use the pin beside a block or a transcript line, or select text in the card and press Pin selection." : "No pins on this card."));
   for (const p of mine) {
     const holds = pinSourceHolds(s, p);
-    const box = el("div", "pin"); box.append(rich("div", "txt", p.text || ""));
+    const box = el("div", "pin"); const txt = el("div", "txt"); txt.append(richText(p.text || "", true)); box.append(txt);
     box.append(el("div", "wait", "Pinned " + showTime(p.at, "stamp") + " " + zoneLabel(logTime(p.at)) + ", from " + pinPlace(p) + (holds ? "" : ". The source has changed since.")));
     const row = el("div", "row");
     if (holds) { const go = el("button", "small", "Go to source"); go.addEventListener("click", () => goToSource(s, p)); row.append(go); }
@@ -810,8 +862,8 @@ function renderStream(s) {
   card.append(head);
   if (!isOpen) return card;
   const lead = el("div", "lead");
-  if (f.unread && s.news) lead.append(el("div", "stream-news", s.news));
-  if (s.summary) lead.append(el("div", "stream-line", s.summary));
+  if (f.unread && s.news) lead.append(timed("div", "stream-news", s.news));
+  if (s.summary) lead.append(timed("div", "stream-line", s.summary));
   if (lead.children.length) card.append(lead);
 
   const tab = tabs[s.id] || (f.open.length ? "needs" : "updates");
@@ -1110,7 +1162,7 @@ function logRow(e) {
   row.title = isNaN(e.time) && e.at ? e.at + "\n" + full : full;
   row.append(el("time", null, showTime(e.time, "time")));
   const chip = e.card && hasNumber(e.card) ? el("span", "wno", "W" + e.card.no) : el("span");
-  const text = el(e.card ? "button" : "span", "logtxt", firstSentence(full));
+  const text = timed(e.card ? "button" : "span", "logtxt", firstSentence(full));
   text.id = "log-" + e.key;  // a stable id, so render() gives focus back after a live update
   if (e.card) for (const target of [chip, text]) target.addEventListener("click", () => openFromLog(e.card));
   row.append(chip, el("span", "logwho", e.who), text);
@@ -1224,12 +1276,21 @@ document.addEventListener("click", (ev) => {
 const pinSel = document.getElementById("pinSel");
 let pendingSel = null;
 function elementOf(node) { return node && (node.nodeType === 1 ? node : node.parentElement); }
+// The selected text as the card holds it: a time shown in the chosen zone gives back the text it was written as (its
+// tooltip), whole even when only part of it is selected, so the pin matches its source.
+function selectionText(sel) {
+  const copy = sel.getRangeAt(0).cloneContents();
+  const times = copy.querySelectorAll(".ztime");
+  if (!times.length) return sel.toString();
+  for (const span of times) span.replaceWith(span.title);
+  return copy.textContent;
+}
 function selectionPin() {
   const sel = window.getSelection ? window.getSelection() : null;
   if (!state.db || !state.canWrite || !sel || sel.isCollapsed || !sel.rangeCount) return null;
   const active = document.activeElement;
   if (active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT")) return null;
-  const text = sel.toString().trim(); if (!text) return null;
+  const text = selectionText(sel).trim(); if (!text) return null;
   const from = elementOf(sel.anchorNode), to = elementOf(sel.focusNode);
   const card = from && from.closest(".stream");
   if (!card || !to || to.closest(".stream") !== card) return null;

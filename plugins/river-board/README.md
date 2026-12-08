@@ -60,6 +60,7 @@ To update to a new version later, in this order:
 - **Parked cards with a due time**: a parked card shows under its title what it waits on and when it is due, in
   your zone, and says when it is overdue. At the due time the session wakes by itself to run its check or ask you.
 - **Parked cards carry no open ask**: `board.py check` names a parked card that still has an open or answered item.
+- **Checks on every write**: `board.py set`, `update` and `batch` print the check's findings for the cards they wrote.
 - **Structure in replies**: Claude's transcript lines and answers, and your own replies, show paragraphs, bullet
   and numbered lists, `inline code`, and fenced blocks as code boxes with a Copy button.
 - **Findings that stay current**: the server stamps when a card's Updates and findings were last written, and

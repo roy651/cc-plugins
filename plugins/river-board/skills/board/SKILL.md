@@ -41,6 +41,10 @@ writes them by hand. It needs `python3` and a browser on this machine. The page 
 | `boards` | The person's other boards on this machine, one JSON line each: `project`, `title`, `session` (its home session), `running`. Starts no server. |
 | `join <folder> --session <name>` | Makes this folder work on the board of `<folder>`, as the session `<name>` (see "Open a board"). Starts no server. |
 
+After a `set`, `update` or `batch`, `board.py` prints on stderr, under "Check on what you just wrote:", what `check`
+finds on the cards that write touched: each card written and the card of each item written, whoever owns it. Stdout
+keeps the JSON lines. A printed finding is a breach: fix it in the same turn.
+
 A write pinned with `--if-version` (or `if_version` in a batch) is refused when the document has moved on. Read it
 again and retry. Without `--session`, `status` and `check` use the home session's name, or in a folder that joined
 another folder's board, the session its pointer names.

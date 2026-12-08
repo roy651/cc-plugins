@@ -627,37 +627,74 @@ def check(board, session, home):
         findings.append("meta/board.lastNo is " + str(last_no) + ", below the highest card number W" + str(highest) + ".")
 
     for card in board["streams"]:
-        if not owns(card, session, home):
-            continue
-        mine = [i for i in board["items"] if i.get("stream") == card["id"]]
-        pending = [i for i in mine if i.get("status") in ("open", "answered")]
-        if pending and (card.get("archived") or card.get("state") == "done"):
-            findings.append(card_name(card) + " is done or archived but has " + str(len(pending)) + " open or answered items.")
-        if card.get("state") == "you" and not any(i.get("status") == "open" for i in mine):
-            findings.append(card_name(card) + " waits on the person but has no open item.")
-        if card.get("state") == "parked" and not card.get("archived"):
-            if not parkable(card):
-                findings.append(card_name(card) + " is parked without waitingOn, due (ISO UTC) and atDue (check or ask).")
-            elif is_overdue(card, now):
-                findings.append(card_name(card) + " is overdue since " + card["due"] + ", waiting on " + card["waitingOn"] + " (atDue " + card["atDue"] + "). Handle it first.")
-            elif card.get("dueHandled") == card["due"] and parse_time(card["due"]) <= now:
-                findings.append(card_name(card) + " was woken for its due time " + card["due"] + " but is still parked with it. Give it a new state or a new due.")
-            if any(i.get("status") == "open" and i.get("askedBy") != "you" for i in mine):
-                findings.append(card_name(card) + " is parked with an open ask. Close it, or take the card out of parking.")
-            if any(i.get("status") == "answered" for i in mine):
-                findings.append(card_name(card) + " is parked and the person wrote on it. Read it, then take the card out of parking or park it again.")
-        if not card.get("archived") and card.get("state") not in ("done", "parked"):
-            behind = lines_behind(card, board["talk"])
-            if behind >= LINES_BEHIND_MAX:
-                findings.append(card_name(card) + ": its Updates and findings were last rewritten at " + str(card.get("blocksAt") or "never stamped") + ", " + str(behind) + " transcript lines ago. Rewrite them as the current state.")
-        if not card.get("archived") and block_lines(card.get("blocks")) > BLOCK_LINES_MAX:
-            findings.append(card_name(card) + ": Updates and findings runs to about " + str(block_lines(card.get("blocks"))) + " lines. Compact it.")
-        updated = parse_time(card.get("updatedAt"))
-        if updated and updated > now + timedelta(minutes=5):
-            findings.append(card_name(card) + " has updatedAt in the future: " + str(card["updatedAt"]) + ".")
+        if owns(card, session, home):
+            findings += card_findings(card, board, now)
 
     print("\n".join(findings) if findings else "No findings.")
     print("Still yours: cards older than the last decision in the chat, and asks in a card's next or blocks without an open item.")
+
+
+def card_findings(card, board, now):
+    """What `check` reports about one card, whoever owns it. The write commands print the same lines."""
+    findings = []
+    mine = [i for i in board["items"] if i.get("stream") == card["id"]]
+    pending = [i for i in mine if i.get("status") in ("open", "answered")]
+    if pending and (card.get("archived") or card.get("state") == "done"):
+        findings.append(card_name(card) + " is done or archived but has " + str(len(pending)) + " open or answered items.")
+    if card.get("state") == "you" and not any(i.get("status") == "open" for i in mine):
+        findings.append(card_name(card) + " waits on the person but has no open item.")
+    if card.get("state") == "parked" and not card.get("archived"):
+        if not parkable(card):
+            findings.append(card_name(card) + " is parked without waitingOn, due (ISO UTC) and atDue (check or ask).")
+        elif is_overdue(card, now):
+            findings.append(card_name(card) + " is overdue since " + card["due"] + ", waiting on " + card["waitingOn"] + " (atDue " + card["atDue"] + "). Handle it first.")
+        elif card.get("dueHandled") == card["due"] and parse_time(card["due"]) <= now:
+            findings.append(card_name(card) + " was woken for its due time " + card["due"] + " but is still parked with it. Give it a new state or a new due.")
+        if any(i.get("status") == "open" and i.get("askedBy") != "you" for i in mine):
+            findings.append(card_name(card) + " is parked with an open ask. Close it, or take the card out of parking.")
+        if any(i.get("status") == "answered" for i in mine):
+            findings.append(card_name(card) + " is parked and the person wrote on it. Read it, then take the card out of parking or park it again.")
+    if not card.get("archived") and card.get("state") not in ("done", "parked"):
+        behind = lines_behind(card, board["talk"])
+        if behind >= LINES_BEHIND_MAX:
+            findings.append(card_name(card) + ": its Updates and findings were last rewritten at " + str(card.get("blocksAt") or "never stamped") + ", " + str(behind) + " transcript lines ago. Rewrite them as the current state.")
+    if not card.get("archived") and block_lines(card.get("blocks")) > BLOCK_LINES_MAX:
+        findings.append(card_name(card) + ": Updates and findings runs to about " + str(block_lines(card.get("blocks"))) + " lines. Compact it.")
+    updated = parse_time(card.get("updatedAt"))
+    if updated and updated > now + timedelta(minutes=5):
+        findings.append(card_name(card) + " has updatedAt in the future: " + str(card["updatedAt"]) + ".")
+    return findings
+
+
+def written_cards(writes, results, board):
+    """The ids of the cards a write touched: every card written, and the card of every item written, read from the item
+    as stored after the write (from the write's own data when the item is gone)."""
+    stored_items = {item["id"]: item for item in board["items"]}
+    cards = set()
+    for entry, result in zip(writes, results):
+        if entry.get("collection") == "streams":
+            cards.add(result["id"])
+        elif entry.get("collection") == "items":
+            item = stored_items.get(result["id"]) or entry.get("data") or {}
+            cards.add(item.get("stream"))
+    return cards
+
+
+def print_write_findings(server, writes, results):
+    """After a write, prints on stderr what `check` finds on the cards it touched. The write has succeeded already, so a
+    failure here prints nothing and never fails the command."""
+    if not any(entry.get("collection") in ("streams", "items") for entry in writes):
+        return
+    try:
+        board = read_board(server)
+        cards = written_cards(writes, results, board)
+        now = utc_now()
+        findings = [line for card in board["streams"] if card["id"] in cards for line in card_findings(card, board, now)]
+    except (Exception, SystemExit):
+        return
+    if findings:
+        sys.stdout.flush()
+        print("Check on what you just wrote:\n" + "\n".join(findings), file=sys.stderr)
 
 
 def new_card(server, card_id, title, owner):
@@ -1065,10 +1102,15 @@ def main():
                 print(json.dumps(doc, ensure_ascii=False))
     elif args.command in ("set", "update"):
         entry = {"op": args.command, "collection": args.collection, "doc_id": args.doc_id, "data": data_argument(args), "if_version": args.if_version}
-        print(json.dumps(write(server, [entry])[0]))
+        results = write(server, [entry])
+        print(json.dumps(results[0]))
+        print_write_findings(server, [entry], results)
     elif args.command == "batch":
-        for result in write(server, batch_writes(Path(args.file))):
+        writes = batch_writes(Path(args.file))
+        results = write(server, writes)
+        for result in results:
             print(json.dumps(result))
+        print_write_findings(server, writes, results)
     elif args.command == "status":
         status(read_board(server), args.session or default_session, home)
     elif args.command == "new-card":

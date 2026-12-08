@@ -1595,6 +1595,63 @@ class CliTest(BoardTest):
         wrote = [line for line in self.cli("check").stdout.splitlines() if "the person wrote" in line]
         self.assertEqual(wrote, ["W2 Answered is parked and the person wrote on it. Read it, then take the card out of parking or park it again."])
 
+    def test_writes_print_check_findings_for_their_cards(self):
+        self.start_server()
+        # "mine" is owned by another session: the findings on a write cover the cards it touched, whoever owns them.
+        self.restore_write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test", "lastNo": 3}},
+                           {"op": "set", "collection": "streams", "doc_id": "mine", "data": {"no": 1, "title": "Mine", "state": "running", "owner": "other"}},
+                           {"op": "set", "collection": "streams", "doc_id": "asks", "data": {"no": 2, "title": "Asks", "state": "running"}},
+                           {"op": "set", "collection": "streams", "doc_id": "bare", "data": {"title": "No number"}},
+                           {"op": "set", "collection": "items", "doc_id": "ask1", "data": {"stream": "asks", "status": "open"}})
+
+        def batch(*writes):
+            path = self.project / "writes.json"
+            path.write_text(json.dumps(list(writes)))
+            return self.cli("batch", str(path))
+
+        # (a) A card set to "you" with no open item: the finding on stderr, stdout the one JSON line as before.
+        result = self.cli("update", "streams", "mine", "--data", json.dumps({"state": "you"}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [{"id": "mine", "version": 2}])
+        self.assertEqual(result.stderr, "Check on what you just wrote:\nW1 Mine waits on the person but has no open item.\n")
+
+        # (b) The card and its open item in one batch: nothing on stderr. The board-wide finding on "bare" is left to check.
+        result = batch({"op": "update", "collection": "streams", "doc_id": "mine", "data": {"state": "you", "next": "Pick one"}},
+                       {"op": "set", "collection": "items", "doc_id": "pick", "data": {"stream": "mine", "status": "open"}})
+        self.assertEqual((result.returncode, len(result.stdout.splitlines()), result.stderr), (0, 2, ""))
+
+        # (c) Closing the last open item of a card in state "you": an items write, the finding names its card.
+        result = self.cli("update", "items", "pick", "--data", json.dumps({"status": "closed"}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "Check on what you just wrote:\nW1 Mine waits on the person but has no open item.\n")
+
+        # (d) A batch of transcript lines only: nothing on stderr.
+        result = batch({"op": "set", "collection": "talk", "doc_id": "t1", "data": {"stream": "mine", "who": "claude", "text": "x"}})
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+        # (e) Parking a card that has an open ask.
+        result = self.cli("update", "streams", "asks", "--data", json.dumps(parked("Asks", "2099-01-01T08:00:00Z")))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "Check on what you just wrote:\nW2 Asks is parked with an open ask. Close it, or take the card out of parking.\n")
+
+        # check's own output keeps its shape: findings on stdout, then the closing line.
+        check = self.cli("check").stdout.splitlines()
+        self.assertEqual(check[0], "Card bare has no number.")
+        self.assertTrue(check[-1].startswith("Still yours:"))
+
+    def test_write_findings_read_nothing_for_talk_only(self):
+        writes = [{"op": "set", "collection": "talk", "doc_id": "t1", "data": {"stream": "mine"}}]
+        with mock.patch.object(board, "read_board") as read:
+            board.print_write_findings(None, writes, [{"id": "t1", "version": 1}])
+        read.assert_not_called()
+
+    def test_write_findings_never_fail_the_command(self):
+        writes = [{"op": "set", "collection": "streams", "doc_id": "mine", "data": {"state": "you"}}]
+        errors = io.StringIO()
+        with mock.patch.object(board, "read_board", side_effect=SystemExit("Refused (500)")), contextlib.redirect_stderr(errors):
+            board.print_write_findings(None, writes, [{"id": "mine", "version": 2}])
+        self.assertEqual(errors.getvalue(), "")
+
     def test_restore_keeps_cards_parked_before_the_fields(self):
         snapshot = self.project / "snap.json"
         snapshot.write_text(json.dumps({"collections": {

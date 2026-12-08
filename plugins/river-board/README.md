@@ -8,6 +8,21 @@ Long sessions with parallel work produce long chat reports, and the answers to t
 board moves that exchange to a page you keep open beside the session. Claude writes the state of every work
 stream to it. You answer on it, per item.
 
+## Quick start
+
+1. In a Claude Code session in the project folder, type `/river-board:board`. The first session opens the board,
+   offers the work streams it would put on it, and becomes the home session. The page opens in the browser.
+2. Meters (optional, once per person): run `board.py meters-setup` yourself, in your own terminal. See
+   [Session meters](#session-meters).
+3. A second session on the same project: start it with a name of its own ("work on the board as <name>"), then
+   type `/river-board:board`.
+4. After a new plugin version, in this order:
+   1. Get it: `/plugin`, the Marketplaces tab, the marketplace, "Update marketplace". In a shell:
+      `claude plugin marketplace update <marketplace>`, then `claude plugin update river-board@<marketplace>`.
+   2. In a session that was already running: `/reload-plugins`. Closing the `/plugin` panel after an update does
+      this by itself. A new session needs nothing.
+   3. `/river-board:board`. It restarts the board's server on the new version, and the open page reconnects.
+
 ## What you get
 
 - **One card per work stream**, with a status, a stable title and a one-line tagline that says what is new, what
@@ -21,10 +36,13 @@ stream to it. You answer on it, per item.
 - **Items that need you**: a decision with its options and Claude's recommendation, or an action with the exact
   command and a Copy button. Every item has a reply box and a Send button.
 - **A free text box on every card**, and a "New work stream" form (the plus button in the header) to open a stream
-  from the page.
-- **Replies that wake the session**: while the header says "Claude is listening", a reply you send on the page
-  wakes the session with nothing typed in the chat. A card owned by a second session says whether that session is
-  listening.
+  from the page. When more than one session works on the board, the form lets you choose the session, the home
+  session first.
+- **Replies that wake the session**: while the header's session chip says "listening", a reply you send on the page
+  wakes the session with nothing typed in the chat. It says "running" while a card runs or the session works on a
+  reply it has read, and "away" when no session listens. A card owned by a second session says whether that session
+  is listening.
+- **"sent to Claude"**: while a reply or a note on a card waits for Claude to read it, the card's state pill says so.
 - **Parked cards with a due time**: a parked card shows under its title what it waits on and when it is due, in
   your zone, and says when it is overdue. At the due time the session wakes by itself to run its check or ask you.
 - **Parked cards carry no open ask**: `board.py check` names a parked card that still has an open or answered item.
@@ -43,9 +61,10 @@ stream to it. You answer on it, per item.
 - **Size and width per viewer** in the cog: Size zooms the whole page to 100, 110, 125, 140 or 150 percent, and
   Width sets the column to Narrow (920 px), Wide (1280 px, the default) or Full (the whole window).
 - **A header that keeps to one row**: the title (cut with an ellipsis on a short row, the full title on hover), a
-  chip with the number of items that need you, the clock, the meters and the cog. When the row is short, the
-  listening hint goes first, then the meter labels, then the clock; only when the meters, the Compact button and the
-  cog alone are too wide (a phone, a large Size) does it wrap. Countdowns, when set, take a second row, with three
+  chip with the number of items that need you, the session chip, the board's last change time ("changed HH:MM", with
+  the date when it is not today, and the full time on hover), the meters and the cog. When the row is short, the
+  meter labels go first, then the last change time; the session chip always stays. Only when the meters, the Compact
+  button and the cog alone are too wide (a phone, a large Size) does it wrap. Countdowns, when set, take a second row, with three
   icon buttons at its right: New work stream, Collapse all and Expand all. Without countdowns those buttons sit left
   of the cog.
 - **Colour palettes**: Slate, Paper, Ocean or Contrast, each with a light and a dark set, chosen in the cog per viewer.
@@ -95,8 +114,8 @@ Then run `/reload-plugins` in an open session, or start a new one. The command i
 ## Use
 
 - Ask for it: "open a board for this work", or `/board open`.
-- Answer on the page. While the header says "Claude is listening", your reply wakes the session. Otherwise say
-  "read the board" in the chat.
+- Answer on the page. While the header's session chip says "listening", your reply wakes the session. When it says
+  "away", say "read the board" in the chat.
 - `/board <text>` opens a new work stream with that text as its first note.
 - `/board title <name>` changes the board's title. A new board takes the project folder's name.
 - `/board countdowns daily update 20, smoke 22` shows up to four countdowns in the header's second row, to those
@@ -146,8 +165,8 @@ If you added the jq line of an older version to your status line script (it cont
 can delete it after the setup. The board reads its file too until you do.
 
 The quotas come from the newest draw of any session in the project, the context window from the home session's
-own draws (else from the most recent session's, which its tooltip then says). The page shows how old the numbers
-are and greys each meter out after 30 minutes.
+own draws (else from the most recent session's, which its tooltip then says). Each meter's tooltip says how old its
+numbers are, and the page greys a meter out after 30 minutes.
 
 ## Files
 

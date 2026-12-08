@@ -397,7 +397,7 @@ class PageTest(BoardTest):
         for gone in ["sendToClaude", "canSendToClaude", 'id="tell"', "tellSoon", "snapNow"]:
             self.assertNotIn(gone, page)
         self.assertIn('id="echoReplies"', page)
-        self.assertIn("Claude is listening", page)
+        self.assertIn("No session is listening. Replies are read at Claude's next turn.", page)
 
     def test_page_data_actions(self):
         self.start_server()
@@ -874,15 +874,17 @@ console.log(JSON.stringify({ before, fresh, oldQuotas, oldContext, noContext, of
 """
         result = self.run_page_code(script)
         self.assertEqual(result["before"], {"shown": [], "hint": [True, "Run once: python3 <the plugin's skills/board/board.py> meters-setup"]})
-        self.assertEqual([c[:2] for c in result["fresh"]["shown"]], [["span", "compact"], ["span", "meter ctx"], ["span", "meter h5 high"], ["span", "meter d7"], ["span", "age"]])
+        # No age text in the row: the age is only in each meter's tooltip.
+        self.assertEqual([c[:2] for c in result["fresh"]["shown"]], [["span", "compact"], ["span", "meter ctx"], ["span", "meter h5 high"], ["span", "meter d7"]])
         self.assertEqual(result["fresh"]["shown"][1][3], "Context window: 45% used, read 10 min ago")
         self.assertEqual(result["fresh"]["shown"][2][3], "5 hour quota: 85% used, resets at 14:00 UTC, read 2 min ago")
         # Each meter greys by its own time: old quotas with a fresh context, and an old context with fresh quotas.
-        self.assertEqual([c[1] for c in result["oldQuotas"]["shown"]], ["compact", "meter ctx", "meter d7 full stale", "age"])
+        self.assertEqual([c[1] for c in result["oldQuotas"]["shown"]], ["compact", "meter ctx", "meter d7 full stale"])
         self.assertEqual(result["oldQuotas"]["shown"][1][3], "Context window: 10% used, read 5 min ago. This is the most recent session's number, not necessarily the home session's")
         # A stale context number: no compact button.
-        self.assertEqual([c[1] for c in result["oldContext"]["shown"]], ["meter ctx stale", "meter h5", "meter d7", "age"])
-        self.assertEqual([c[1] for c in result["noContext"]["shown"]], ["meter h5", "meter d7", "age"])
+        self.assertEqual([c[1] for c in result["oldContext"]["shown"]], ["meter ctx stale", "meter h5", "meter d7"])
+        self.assertEqual([c[1] for c in result["noContext"]["shown"]], ["meter h5", "meter d7"])
+        self.assertNotIn('"age"', page_function("drawMeters"))
         line = "Run once: python3 '/p/skills/board/board.py' meters-setup"
         self.assertEqual(result["off"]["shown"], [["span", "metersoff", "Meters off", line]])
         self.assertEqual(result["off"]["hint"], [False, line])
@@ -1060,7 +1062,8 @@ console.log(JSON.stringify({ defaults, kept, bad, refused, storedAfterRefused: s
         moved between parents, a class list, storage, and the board state the need-you count reads."""
         page = PAGE.read_text()
         consts = [line for line in page.splitlines() if line.startswith("const FIT_STEPS")]
-        names = ["pad", "nextUtc", "untilUtc", "boardMeta", "boardTitle", "tick", "placeTools", "fitHeader", "facts", "renderBar", "waits", "setAlerts"]
+        names = ["pad", "nextUtc", "untilUtc", "boardMeta", "boardTitle", "lastChange", "drawLastChange", "tick", "placeTools", "fitHeader", "facts",
+                 "unseen", "sessionStatus", "renderBar", "waits", "setAlerts"]
         return self.page_helpers(page) + """
 globalThis.window = globalThis;
 const nodes = {};
@@ -1088,7 +1091,8 @@ const alerts = { on: false, known: null, ctx: null };
 let armed = 0, chimed = 0;
 function armSound() { armed++; }
 function chime() { chimed++; }
-// The header as the page builds it: the title row's right part holds the clock, the meters, the tools and the cog.
+// The header as the page builds it: the title row's right part holds the last change time, the meters, the tools and
+// the cog.
 const headRight = document.getElementById("headRight"), menuWrap = document.getElementById("menuWrap"), tools = document.getElementById("tools"), bar = document.getElementById("bar");
 headRight.append(document.getElementById("clock"), document.getElementById("meters"), tools, menuWrap);
 bar.append(document.getElementById("counts")); bar.hidden = true;
@@ -1128,13 +1132,14 @@ setAlerts(false); const off = [alerts.on, stored["board-alerts"], armed, chimed]
 console.log(JSON.stringify({ noCountdowns, countdowns, again, zoned, removed, zero, one, two, on, off }));
 """
         result = self.run_page_code(script)
-        # No countdowns: one row, the icon buttons in the title row just left of the cog, the clock with the time only.
-        one_row = {"tools": "title row", "beforeCog": 1, "secondRowHidden": True, "clock": ["12:00 UTC"], "counts": []}
+        # No countdowns: one row, the icon buttons in the title row just left of the cog. No current time anywhere, and
+        # an empty board has no last change to show.
+        one_row = {"tools": "title row", "beforeCog": 1, "secondRowHidden": True, "clock": [], "counts": []}
         self.assertEqual(result["noCountdowns"], one_row)
         self.assertEqual(result["removed"], one_row)
         # Countdowns: drawn in the second row, which holds the icon buttons, and no longer in the clock.
         for drawn in [result["countdowns"], result["again"]]:
-            self.assertEqual((drawn["tools"], drawn["secondRowHidden"], drawn["clock"]), ("second row", False, ["12:00 UTC"]))
+            self.assertEqual((drawn["tools"], drawn["secondRowHidden"], drawn["clock"]), ("second row", False, []))
             self.assertEqual(len(drawn["counts"]), 2)
             self.assertRegex(drawn["counts"][0][0], r"^daily update in \d+ h \d\d min$")
             self.assertRegex(drawn["counts"][1][0], r"^smoke in \d+ h \d\d min$")
@@ -1160,32 +1165,195 @@ console.log(JSON.stringify({ noCountdowns, countdowns, again, zoned, removed, ze
 
     def test_page_title_row_never_wraps(self):
         script = self.header_script() + """
-// A title row 1000 px wide. The listening hint takes 260 px, the meter labels 120, the clock 80, the rest of the row
-// `rest`. The title shows `room` px plus whatever the hidden parts free, at most its full 400 px.
-const freed = () => (top.classList.contains("nohint") ? 260 : 0) + (top.classList.contains("noml") ? 120 : 0) + (top.classList.contains("noclock") ? 80 : 0);
+// A title row 1000 px wide. The meter labels take 120 px, the last change time 80, the rest of the row `rest`. The
+// title shows `room` px plus whatever the hidden parts free, at most its full 400 px.
+const freed = () => (top.classList.contains("noml") ? 120 : 0) + (top.classList.contains("noclock") ? 80 : 0);
 let rest = 0, room = 0;
 top.clientWidth = 1000;
-Object.defineProperty(top, "scrollWidth", { get: () => rest + 460 - freed() });
+Object.defineProperty(top, "scrollWidth", { get: () => rest + 200 - freed() });
 title.scrollWidth = 400;
 Object.defineProperty(title, "clientWidth", { get: () => Math.min(400, room + freed()) });
 const fit = (r, t) => { rest = r; room = t; fitHeader(); return top.className; };
-console.log(JSON.stringify([fit(1100, 400), fit(1000, 400), fit(900, 400), fit(700, 400), fit(400, 400), fit(0, 100), fit(0, 200)]));
+console.log(JSON.stringify([fit(1100, 400), fit(1000, 400), fit(900, 400), fit(400, 400), fit(0, 60), fit(0, 200)]));
 """
         self.assertEqual(self.run_page_code(script), [
-            "nohint noml noclock wrapall",  # even without the clock it does not fit: the last resort, it wraps
-            "nohint noml noclock",
-            "nohint noml",
-            "nohint",
-            "",                             # a wider row takes every step back
-            "nohint",                       # the title cut to less than 8 em (176 px at 22 px) counts as not fitting
-            "",                             # cut, but 8 em or more of it shows
+            "noml noclock wrapall",  # even without the last change time it does not fit: the last resort, it wraps
+            "noml noclock",
+            "noml",
+            "",                      # a wider row takes every step back
+            "noml",                  # the title cut to less than 8 em (176 px at 22 px) counts as not fitting
+            "",                      # cut, but 8 em or more of it shows
         ])
         page = PAGE.read_text()
         self.assertIn("header.top { position: relative; display: flex; flex-wrap: nowrap;", page)
         self.assertIn(".headright { display: flex; flex-wrap: nowrap;", page)
         self.assertIn(".bar { display: flex; flex-wrap: nowrap;", page)
         self.assertIn("white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", page[page.index("header.top h1 {"):])
-        self.assertIn("header.top.nohint #listening, header.top.noml .meter .ml, header.top.noclock .clock { display: none; }", page)
+        self.assertIn("header.top.noml .meter .ml, header.top.noclock .clock { display: none; }", page)
+        # The session chip never hides: no step names it.
+        self.assertNotIn("nohint", page)
+
+
+    def test_page_last_change_time(self):
+        script = self.header_script() + """
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+const shown = () => [nodes.clock.children.map(textOf), nodes.clock.title];
+const run = (streams, items) => { state.streams = streams; state.items = items; tick(); return shown(); };
+const cards = [{ id: "a", updatedAt: "2026-12-08T09:00:00Z" }, { id: "b", updatedAt: "2026-12-08T09:30:00Z" }, { id: "old", archived: true, updatedAt: "2026-12-08T11:50:00Z" }];
+applyZone("UTC");
+const fromCards = run(cards, []);
+const fromItem = run(cards, [{ id: "i1", stream: "a", status: "open", updatedAt: "2026-12-08T10:15:00Z" }]);
+const fromReply = run(cards, [{ id: "i1", stream: "a", status: "open", updatedAt: "2026-12-08T10:15:00Z" },
+                              { id: "i2", stream: "b", status: "answered", repliedAt: "2026-12-08T10:40:00.123Z" }]);
+const archivedIgnored = run(cards, [{ id: "i3", stream: "old", status: "answered", updatedAt: "2026-12-08T11:55:00Z", repliedAt: "2026-12-08T11:56:00Z" }]);
+const otherDay = run([{ id: "a", updatedAt: "2026-12-07T21:05:00Z" }, { id: "b", updated: "12-08 11:00" }], []);
+applyZone("Asia/Jerusalem");
+const zonedSameDay = run([{ id: "a", updatedAt: "2026-12-07T23:05:00Z" }], []);
+const empty = run([], []);
+applyZone("UTC");
+console.log(JSON.stringify({ fromCards, fromItem, fromReply, archivedIgnored, otherDay, zonedSameDay, empty }));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["fromCards"], [["changed 09:30"], "Last change 2026-12-08 09:30 UTC"])
+        self.assertEqual(result["fromItem"], [["changed 10:15"], "Last change 2026-12-08 10:15 UTC"])
+        self.assertEqual(result["fromReply"], [["changed 10:40"], "Last change 2026-12-08 10:40 UTC"])
+        # An archived card and its items do not count, however recent.
+        self.assertEqual(result["archivedIgnored"], [["changed 09:30"], "Last change 2026-12-08 09:30 UTC"])
+        # Another day shows the short date; a card with only the short text `updated` has no time to count.
+        self.assertEqual(result["otherDay"], [["changed 12-07 21:05"], "Last change 2026-12-07 21:05 UTC"])
+        # 23:05 UTC on the 7th is 01:05 on the 8th in Jerusalem: today there, so no date.
+        self.assertEqual(result["zonedSameDay"], [["changed 01:05"], "Last change 2026-12-08 01:05 GMT+2"])
+        self.assertEqual(result["empty"], [[], ""])
+
+    def test_page_sent_to_claude_pill(self):
+        names = ["renderStream", "hasNumber", "numberChip", "stamp", "unseen"]
+        script = self.order_script() + "\n".join(page_function(name) for name in names) + """
+const expanded = {}, tabs = {};
+document.createTextNode = (text) => String(text);
+FakeNode.prototype.setAttribute = function (k, v) { this[k] = v; };
+Object.defineProperty(FakeNode.prototype, "dataset", { get() { return this._dataset || (this._dataset = {}); } });
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+applyZone("UTC");
+// The collapsed card's head: the pill, the title and the badges.
+const head = (s) => { expanded[s.id] = false; const card = renderStream(s); return shape(card.children[0]).map(c => c.slice(0, 3)); };
+const card = { id: "a", title: "A", state: "running", updatedAt: "2026-12-08T11:00:00Z", readAt: "2026-12-08T11:00:00Z" };
+const reply = { id: "i1", stream: "a", status: "answered", askedBy: "claude", repliedAt: "2026-12-08T11:30:00Z" };
+const note = { id: "n1", stream: "a", status: "answered", askedBy: "you", repliedAt: "2026-12-08T11:40:00Z" };
+state.streams = [card];
+state.items = [];                                            const plain = head(card);
+state.items = [reply];                                       const replied = head(card);
+state.items = [note];                                        const noted = head(card);
+state.items = [Object.assign({}, reply, { seenAt: "2026-12-08T11:31:00Z" })];  const seen = head(card);
+state.items = [Object.assign({}, reply, { status: "closed" })];             const closed = head(card);
+const you = Object.assign({}, card, { id: "y", state: "you" });
+state.streams = [you];
+state.items = [{ id: "o", stream: "y", status: "open" }];    const yourMove = head(you);
+state.items.push({ id: "n2", stream: "y", status: "answered", askedBy: "you", repliedAt: "2026-12-08T11:40:00Z" });
+const yourMoveSent = head(you);
+console.log(JSON.stringify({ plain, replied, noted, seen, closed, yourMove, yourMoveSent, storedState: [card.state, you.state] }));
+"""
+        result = self.run_page_code(script)
+        pill = lambda cls, text: ["span", "pill " + cls, text]
+        badges = ["span", "badges", "12-08 11:00"]
+        self.assertEqual(result["plain"], [pill("running", "running"), ["span", "stream-title", "A"], badges])
+        # A reply to an ask and the operator's own note both turn the pill, and no "sent" badge is drawn.
+        self.assertEqual(result["replied"], [pill("sending", "sent to Claude"), ["span", "stream-title", "A"], badges])
+        self.assertEqual(result["noted"], result["replied"])
+        # Claude stamped it seen, or closed it: the stored state shows again.
+        self.assertEqual(result["seen"], result["plain"])
+        self.assertEqual(result["closed"], result["plain"])
+        self.assertEqual(result["yourMove"][0], pill("you", "your move"))
+        self.assertEqual(result["yourMoveSent"][0], pill("sending", "sent to Claude"))
+        self.assertEqual(result["yourMoveSent"][2], ["span", "badges", "1 needs you12-08 11:00"])
+        # A display only: the page writes no state.
+        self.assertEqual(result["storedState"], ["running", "you"])
+        page = PAGE.read_text()
+        for gone in ['" sent")', "sentp", "sent, waiting for Claude."]:
+            self.assertNotIn(gone, page)
+        self.assertIn('if (sent.length) { face.append(el("div", "sub", "Sent"));', page)
+
+    def test_page_session_chip(self):
+        script = self.header_script() + """
+applyZone("UTC");
+top.scrollWidth = top.clientWidth = 1000; title.scrollWidth = title.clientWidth = 200;
+const chip = () => [nodes.listening.className, textOf(nodes.listening), nodes.listening.title];
+const run = (streams, items, sessions) => { state.streams = streams; state.items = items; listening = { sessions, home: "home" }; renderBar(); return chip(); };
+const seenReply = { id: "i1", stream: "a", status: "answered", repliedAt: "2026-12-08T11:30:00Z", seenAt: "2026-12-08T11:31:00Z" };
+console.log(JSON.stringify({
+  away: run([{ id: "a", state: "idle" }], [], []),
+  otherListens: run([{ id: "a", state: "idle" }], [], ["other"]),
+  listening: run([{ id: "a", state: "idle" }], [], ["home"]),
+  runningCard: run([{ id: "a", state: "idle" }, { id: "b", state: "running", owner: "other" }], [], ["home"]),
+  archivedRunning: run([{ id: "a", state: "idle" }, { id: "b", state: "running", archived: true }], [], []),
+  workingOnReply: run([{ id: "a", state: "idle" }], [seenReply], []),
+  unseenReply: run([{ id: "a", state: "idle" }], [Object.assign({}, seenReply, { seenAt: "" })], []),
+  closedReply: run([{ id: "a", state: "idle" }], [Object.assign({}, seenReply, { status: "closed" })], []),
+  otherOwnersReply: run([{ id: "a", state: "idle", owner: "other" }], [seenReply], []),
+}));
+"""
+        result = self.run_page_code(script)
+        away = ["sessionchip away", "away", "No session is listening. Replies are read at Claude's next turn."]
+        listening = ["sessionchip listening", "listening", ""]
+        running = ["sessionchip running", "running", ""]
+        self.assertEqual(result["away"], away)
+        # Only the home session's waiter counts for the chip.
+        self.assertEqual(result["otherListens"], away)
+        self.assertEqual(result["listening"], listening)
+        # Running wins over listening: any running card on the board, whoever owns it.
+        self.assertEqual(result["runningCard"], running)
+        self.assertEqual(result["archivedRunning"], away)
+        # An answered item on a home card that Claude has seen and not closed: the session works on it.
+        self.assertEqual(result["workingOnReply"], running)
+        self.assertEqual(result["unseenReply"], away)
+        self.assertEqual(result["closedReply"], away)
+        self.assertEqual(result["otherOwnersReply"], away)
+        page = PAGE.read_text()
+        # The chip sits right after the need-you chip, outside the part of the row that fitHeader() trims.
+        self.assertIn('<span class="needchip" id="needChip" hidden></span>\n    <span class="sessionchip" id="listening"></span>\n    <div class="headright" id="headRight">', page)
+        self.assertIn(".sessionchip.running { background: var(--accent-soft); color: var(--accent); }", page)
+        self.assertIn(".pill.running { background: var(--accent-soft); color: var(--accent); }", page)
+        self.assertIn('const FIT_STEPS = ["noml", "noclock", "wrapall"];', page)
+        self.assertNotIn("Claude reads replies at its next turn", page)
+
+    def test_page_session_choice_on_new_work_stream(self):
+        page = PAGE.read_text()
+        script = self.page_helpers(page) + """
+const nodes = {};
+document.getElementById = (id) => nodes[id] || (nodes[id] = new FakeNode(id === "nsSession" ? "select" : "div"));
+FakeNode.prototype.replaceChildren = function (...n) { this.children = []; this.append(...n); };
+Object.defineProperty(FakeNode.prototype, "dataset", { get() { return this._dataset || (this._dataset = {}); } });
+// A select's value as a browser gives it: the chosen option's value, else the first option's, else "".
+const select = document.getElementById("nsSession");
+Object.defineProperty(select, "value", { get() { const values = this.children.map(o => o.value); return values.includes(this.chosen) ? this.chosen : values.length ? values[0] : ""; }, set(v) { this.chosen = v; } });
+const state = { streams: [] };
+let listening = { sessions: [], home: "home" };
+""" + "\n".join(page_function(name, page) for name in ["sessionNames", "drawSessionChoice", "newStreamOwner"]) + """
+const run = (streams, sessions) => {
+  state.streams = streams; listening = { sessions, home: "home" }; drawSessionChoice();
+  return { hidden: nodes.nsSessionRow.hidden, options: select.children.map(o => [o.value, textOf(o)]), value: select.value, owner: newStreamOwner() };
+};
+const alone = run([{ id: "a" }], ["home"]);
+const two = run([{ id: "a" }, { id: "b", owner: "zed" }, { id: "c", owner: "old", archived: true }], ["home", "alpha"]);
+select.value = "zed"; const chosen = newStreamOwner();
+const keptOnRedraw = run([{ id: "a" }, { id: "b", owner: "zed" }, { id: "x" }], ["home", "alpha"]);
+select.value = ""; const homeChosen = newStreamOwner();
+select.value = "alpha";
+const backToOne = run([{ id: "a" }], ["home"]);
+console.log(JSON.stringify({ alone, two, chosen, keptOnRedraw: [keptOnRedraw.value, keptOnRedraw.owner], homeChosen, backToOne }));
+"""
+        result = self.run_page_code(script)
+        # One known session: no selector, no owner.
+        self.assertEqual(result["alone"], {"hidden": True, "options": [], "value": "", "owner": {}})
+        # Two or more: the home session first and chosen (no owner), then the others; an archived card's owner is not
+        # a known session.
+        self.assertEqual(result["two"], {"hidden": False, "options": [["", "home"], ["alpha", "alpha"], ["zed", "zed"]], "value": "", "owner": {}})
+        self.assertEqual(result["chosen"], {"owner": "zed"})
+        self.assertEqual(result["keptOnRedraw"], ["zed", {"owner": "zed"}])
+        self.assertEqual(result["homeChosen"], {})
+        self.assertEqual(result["backToOne"], {"hidden": True, "options": [], "value": "", "owner": {}})
+        # The new card takes the owner the form gives, and the form holds the labelled select.
+        self.assertIn('updatedAt: at, readAt: at }, newStreamOwner()));', page)
+        self.assertIn('<label class="sub" for="nsSession">Session</label>', page)
 
 
 class CliTest(BoardTest):

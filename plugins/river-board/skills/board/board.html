@@ -97,15 +97,19 @@ body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-s
 .wrap { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
 :root[data-width="narrow"] .wrap { max-width: 920px; }
 :root[data-width="full"] .wrap { max-width: none; }
-/* The title row: the title, cut with an ellipsis when the row is short, the need-you chip, then the clock, the meters
-   and the cog at the right. It never wraps: when it does not fit, fitHeader() hides the listening hint, then the
-   meter labels, then the clock. Only when what stays is still too wide (a phone, a large Size) may it wrap. */
+/* The title row: the title, cut with an ellipsis when the row is short, the need-you chip and the session chip, then
+   the last change time, the meters and the cog at the right. It never wraps: when it does not fit, fitHeader() hides
+   the meter labels, then the last change time. Only when what stays is still too wide (a phone, a large Size) may it
+   wrap. */
 header.top { position: relative; display: flex; flex-wrap: nowrap; gap: 8px 16px; align-items: center; border-bottom: 2px solid var(--fg); padding-bottom: 10px; }
 header.top h1 { font-size: 22px; font-weight: 600; margin: 0; letter-spacing: -0.01em; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .needchip { flex: none; font-family: var(--mono); font-size: 12px; padding: 1px 9px; border-radius: 10px; white-space: nowrap; background: var(--warn-soft); color: var(--warn); }
+/* The session chip: running, listening or away (see sessionStatus). */
+.sessionchip { flex: none; font-family: var(--mono); font-size: 12px; padding: 1px 9px; border-radius: 10px; white-space: nowrap; background: var(--idle-soft); color: var(--idle); }
+.sessionchip.running { background: var(--accent-soft); color: var(--accent); }
+.sessionchip.listening { background: var(--ok-soft); color: var(--ok); }
 .headright { display: flex; flex-wrap: nowrap; gap: 8px 16px; align-items: center; margin-left: auto; flex: none; }
-.headright > .hint { white-space: nowrap; }
-header.top.nohint #listening, header.top.noml .meter .ml, header.top.noclock .clock { display: none; }
+header.top.noml .meter .ml, header.top.noclock .clock { display: none; }
 header.top.wrapall, header.top.wrapall .headright, header.top.wrapall .meters { flex-wrap: wrap; }
 header.top.wrapall .headright { flex: 0 1 auto; min-width: 0; }
 .cog, .iconbtn { display: inline-flex; align-items: center; padding: 4px 6px; color: var(--muted); }
@@ -175,7 +179,9 @@ section { min-width: 0; }
 .pill.you, .pill.needs { background: var(--warn-soft); color: var(--warn); }
 .pill.blocked { background: var(--bad-soft); color: var(--bad); }
 .pill.done { background: var(--ok-soft); color: var(--ok); }
-.pill.parked, .pill.idle, .pill.sentp { background: var(--idle-soft); color: var(--idle); }
+.pill.parked, .pill.idle { background: var(--idle-soft); color: var(--idle); }
+/* Shown in place of the stored state while a reply or a note waits for Claude to read it. */
+.pill.sending { background: var(--surface); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
 .pill.new { background: var(--accent); color: var(--bg); }
 .stream-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
 
@@ -306,8 +312,8 @@ applyWidth(storedChoice("board-width", WIDTHS, "wide"));
   <header class="top">
     <h1 id="boardTitle">River Board</h1>
     <span class="needchip" id="needChip" hidden></span>
+    <span class="sessionchip" id="listening"></span>
     <div class="headright" id="headRight">
-      <span class="hint" id="listening"></span>
       <div class="clock" id="clock"></div>
       <div class="meters" id="meters"></div>
       <div class="tools" id="tools">
@@ -362,6 +368,10 @@ applyWidth(storedChoice("board-width", WIDTHS, "wide"));
   <form class="newform" id="newForm" hidden>
     <label class="sub" for="nsTitle">New work stream</label>
     <input class="line" id="nsTitle" type="text" maxlength="90" placeholder="A short title that will stay">
+    <div class="stack" id="nsSessionRow" hidden>
+      <label class="sub" for="nsSession">Session</label>
+      <select class="line" id="nsSession"></select>
+    </div>
     <textarea id="nsText" placeholder="What you want done, what you already know, and what you want back"></textarea>
     <div class="row"><button class="primary" type="submit" id="nsSend">Send to Claude</button><button type="button" id="nsCancel">Cancel</button></div>
   </form>
@@ -505,9 +515,27 @@ function untilUtc(hour) {
 }
 function boardMeta() { return (state.meta || []).find(m => m.id === "board") || {}; }
 function boardTitle() { return String(boardMeta().title || "River Board"); }
+// The board's last change in epoch milliseconds: the newest `updatedAt` of the cards on the board and of their items,
+// and the newest `repliedAt` of those items. Archived cards and their items do not count. NaN when no time reads.
+function lastChange(streams, items) {
+  const live = streams.filter(s => !s.archived), liveIds = new Set(live.map(s => s.id));
+  const times = live.map(s => logTime(s.updatedAt));
+  for (const i of items) if (liveIds.has(i.stream)) times.push(logTime(i.updatedAt), logTime(i.repliedAt));
+  const read = times.filter(t => !isNaN(t));
+  return read.length ? Math.max(...read) : NaN;
+}
+// "changed HH:MM" in the title row, in the chosen zone, with the date when that moment is not today there. The tooltip
+// gives the full date, time and zone.
+function drawLastChange() {
+  const c = document.getElementById("clock"); c.replaceChildren(); c.title = "";
+  const at = lastChange(state.streams, state.items);
+  if (isNaN(at)) return;
+  const today = showTime(at, "day") === showTime(Date.now(), "day");
+  const text = el("span"); text.append("changed ", el("b", null, showTime(at, today ? "time" : "stamp"))); c.append(text);
+  c.title = "Last change " + showTime(at, "day") + " " + showTime(at, "time") + " " + zoneLabel(at);
+}
 function tick() {
-  const now = Date.now(); const c = document.getElementById("clock"); c.replaceChildren();
-  const time = el("span"); time.append(el("b", null, showTime(now, "time")), document.createTextNode(" " + zoneLabel(now))); c.append(time);
+  drawLastChange();
   // Optional countdowns to daily events, set by Claude in the document meta/board: clocks: [{label, utcHour}], drawn
   // in the header's second row. The time left is the same in every zone. Outside UTC the tooltip gives the target
   // time in the chosen zone.
@@ -528,11 +556,11 @@ function placeTools(counting) {
   if (!counting && tools.parentElement !== headRight) headRight.insertBefore(tools, document.getElementById("menuWrap"));
   bar.hidden = !counting;
 }
-// The title row never wraps. When it does not fit, these classes go on one by one until it does: the listening hint
-// goes, then the meter labels, then the clock. The row fits when nothing spills over its edge and the title, when it
+// The title row never wraps. When it does not fit, these classes go on one by one until it does: the meter labels go,
+// then the last change time. The session chip always stays. The row fits when nothing spills over its edge and the title, when it
 // is cut, still shows 8 em. Both are measured in the page's own pixels, so the Size zoom changes nothing here. Only
 // when the meters, the compact button and the cog alone are too wide may the row wrap.
-const FIT_STEPS = ["nohint", "noml", "noclock", "wrapall"];
+const FIT_STEPS = ["noml", "noclock", "wrapall"];
 function fitHeader() {
   const top = document.querySelector("header.top"), title = document.getElementById("boardTitle");
   const fits = () => top.scrollWidth <= top.clientWidth && (title.scrollWidth <= title.clientWidth || title.clientWidth >= 8 * parseFloat(getComputedStyle(title).fontSize));
@@ -642,8 +670,6 @@ function drawMeters() {
     meter.title = tip;
     box.append(meter);
   }
-  if (!box.children.length) return;
-  if (!isNaN(ageOf(m.at, now))) box.append(el("span", "age", ago(ageOf(m.at, now))));
 }
 tick(); loadMeters(); setInterval(() => { tick(); loadMeters(); }, 30000);
 
@@ -1027,9 +1053,6 @@ function updatesFace(s, f) {
   for (const [k, v] of [["Running", s.running], ["Blocked on", s.blocked], ["Next", s.next]]) if (v) kv.append(el("dt", null, k), timed("dd", null, v));
   if (kv.children.length) face.append(kv);
   if (Array.isArray(s.blocks) && s.blocks.length) face.append(renderBlocks(s.blocks, { stream: s.id }));
-  // The person's notes and Claude's answers are in the transcript. Here only a line while Claude has not read a note.
-  const waitingNotes = f.mine.filter(i => i.askedBy === "you" && unseen(i)).length;
-  if (waitingNotes) face.append(el("div", "wait", waitingNotes + (waitingNotes === 1 ? " note" : " notes") + " sent, waiting for Claude."));
   if (s.owner) face.append(el("div", "wait", "Session " + s.owner + (waits(s.owner) ? " is listening." : " reads replies at its next turn.")));
   const dk = "ask:" + s.id;
   const ask = el("textarea"); ask.id = "ask-" + s.id; ask.placeholder = "Write to Claude about this stream: a question, a decision, a correction"; ask.setAttribute("aria-label", "Note on " + (s.title || s.id));
@@ -1150,12 +1173,14 @@ function renderStream(s) {
   const title = el("span", "stream-title");
   if (hasNumber(s)) title.append(numberChip(s));
   title.append(document.createTextNode(s.title || s.id));
-  head.append(el("span", "pill " + st, st === "you" ? "your move" : st), title);
+  // While a reply or a note on this card waits for Claude to read it, the pill says so in place of the stored state.
+  // The stored state still decides the card's place.
+  const sending = f.mine.some(unseen);
+  head.append(el("span", "pill " + (sending ? "sending" : st), sending ? "sent to Claude" : st === "you" ? "your move" : st), title);
   const badges = el("span", "badges");
   // The session that owns this card, when several sessions share the board.
   if (s.owner) badges.append(el("span", "chip owner", s.owner));
   if (f.open.length) badges.append(el("span", "pill needs", f.open.length + " need" + (f.open.length === 1 ? "s" : "") + " you"));
-  if (f.sent.length) badges.append(el("span", "pill sentp", f.sent.length + " sent"));
   if (f.unread) badges.append(el("span", "pill new", "new"));
   badges.append(el("span", "stream-meta", stamp(s)));
   head.append(badges);
@@ -1185,8 +1210,19 @@ function renderStream(s) {
   return card;
 }
 
-// The title row: the title, with its full text as the tooltip since a short row cuts it, and the chip with the number
-// of items that need the person, which the browser tab's title shows too. The chip is hidden at 0.
+// The session chip, first match wins: "running" while a card on the board runs, or while the home session works on a
+// reply it has read (an answered item on one of its cards, stamped seen and not closed yet); "listening" while the
+// home session's waiter is connected; else "away".
+function sessionStatus(streams, items) {
+  const home = new Set(streams.filter(s => !s.owner).map(s => s.id));
+  const working = items.some(i => home.has(i.stream) && i.status === "answered" && !unseen(i));
+  if (working || streams.some(s => !s.archived && s.state === "running")) return { text: "running", title: "" };
+  if (waits(listening.home)) return { text: "listening", title: "" };
+  return { text: "away", title: "No session is listening. Replies are read at Claude's next turn." };
+}
+// The title row: the title, with its full text as the tooltip since a short row cuts it, the chip with the number
+// of items that need the person, which the browser tab's title shows too, hidden at 0, the session chip and the last
+// change time.
 function renderBar() {
   const need = state.streams.filter(s => !s.archived).reduce((n, s) => n + facts(s).open.length, 0);
   const chip = document.getElementById("needChip");
@@ -1194,7 +1230,9 @@ function renderBar() {
   try { document.title = (need ? "(" + need + ") " : "") + boardTitle(); } catch (e) {}
   const title = document.getElementById("boardTitle");
   title.textContent = boardTitle(); title.title = boardTitle();
-  document.getElementById("listening").textContent = waits(listening.home) ? "Claude is listening" : "Claude reads replies at its next turn";
+  const session = sessionStatus(state.streams, state.items), sessionChip = document.getElementById("listening");
+  sessionChip.className = "sessionchip " + session.text; sessionChip.textContent = session.text; sessionChip.title = session.title;
+  drawLastChange();
   fitHeader();
 }
 
@@ -1258,6 +1296,7 @@ function render() {
     if (!live.length && !state.error) sb.append(el("div", "empty", "No work streams yet. Claude adds them after each milestone."));
   }
   renderBar();
+  drawSessionChoice();
   renderLog();
   if (keep) { const e = document.getElementById(keep.id); if (e) { e.focus(); try { e.setSelectionRange(keep.a, keep.b); } catch (x) {} } }
   window.scrollTo(0, y);
@@ -1651,6 +1690,32 @@ async function takeNumber() {
   throw new Error("the card counter stayed busy");
 }
 
+// The sessions the page knows: the home session first, then the listening sessions and the owners of the cards on the
+// board, each once.
+function sessionNames() {
+  const others = listening.sessions.concat(state.streams.filter(s => !s.archived).map(s => s.owner)).sort();
+  return [...new Set([listening.home].concat(others).filter(Boolean))];
+}
+// With more than one known session, the New work stream form offers a choice of session, the home session first and
+// chosen. The home session's option has the value "", since its cards carry no owner. The options are rebuilt only
+// when the names change, so an open list and a choice made are kept.
+function drawSessionChoice() {
+  const names = sessionNames(), row = document.getElementById("nsSessionRow"), select = document.getElementById("nsSession");
+  if (select.dataset.names === names.join("\n")) return;
+  select.dataset.names = names.join("\n");
+  const chosen = select.value;
+  row.hidden = names.length < 2;
+  select.replaceChildren();
+  if (row.hidden) return;
+  const options = [["", listening.home || "home session"]].concat(names.filter(n => n !== listening.home).map(n => [n, n]));
+  for (const [value, label] of options) { const o = el("option", null, label); o.value = value; select.append(o); }
+  select.value = options.some(o => o[0] === chosen) ? chosen : "";
+}
+// The owner a new card gets: the chosen session, none for the home session or when the form offers no choice.
+function newStreamOwner() {
+  const session = document.getElementById("nsSession").value;
+  return session ? { owner: session } : {};
+}
 const newForm = document.getElementById("newForm");
 document.getElementById("newStream").addEventListener("click", () => { newForm.hidden = !newForm.hidden; if (!newForm.hidden) document.getElementById("nsTitle").focus(); });
 document.getElementById("nsCancel").addEventListener("click", () => { newForm.hidden = true; });
@@ -1662,7 +1727,7 @@ newForm.addEventListener("submit", async (ev) => {
   try {
     const at = new Date().toISOString();
     const no = await takeNumber();
-    const ref = await state.db.collection("streams").add({ no, title, state: "idle", createdBy: "you", order: 0.1, summary: "Opened by you. Waiting for Claude to pick it up.", updated: at.slice(5, 16).replace("T", " "), updatedAt: at, readAt: at });
+    const ref = await state.db.collection("streams").add(Object.assign({ no, title, state: "idle", createdBy: "you", order: 0.1, summary: "Opened by you. Waiting for Claude to pick it up.", updated: at.slice(5, 16).replace("T", " "), updatedAt: at, readAt: at }, newStreamOwner()));
     await state.db.collection("items").add({ stream: ref.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: at });
     logTalk(ref.id, "", "note", text);
     expanded[ref.id] = true; tabs[ref.id] = "updates";

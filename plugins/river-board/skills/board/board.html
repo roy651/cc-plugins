@@ -200,12 +200,18 @@ input.line:focus-visible, select.line:focus-visible { outline: 2px solid var(--a
 .said .who { font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 .said.claude { border-left-color: var(--accent); }
 .said .txt { white-space: pre-wrap; max-width: 72ch; }
+.said .txt p, .said .txt ul, .said .txt ol { margin: 0 0 6px; }
+.said .txt ul, .said .txt ol { padding-left: 20px; }
+.said .txt > :last-child { margin-bottom: 0; }
+code.inline { font-family: var(--mono); font-size: 12.5px; background: var(--surface); border-radius: 3px; padding: 0 3px; }
 .wait { font-size: 13px; color: var(--muted); }
 details.fold > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 details.fold > .stack { margin-top: 10px; }
 .newbox { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; border-radius: 0 4px 4px 0; }
 .newbox ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; max-width: 76ch; }
 .newbox p { margin: 0; max-width: 76ch; }
+.newbox li ol { margin: 0; padding-left: 18px; }
+.newbox li > div > * + * { margin-top: 4px; }
 .newbox time { font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .lead { padding: 0 16px 12px; display: flex; flex-direction: column; gap: 4px; }
 .talk { display: flex; flex-direction: column; gap: 10px; }
@@ -321,7 +327,7 @@ const openFolds = new Set();
 const talkAll = new Set();  // streams whose whole transcript is shown, not only the last five lines
 let flipId = "";
 // A card just marked read keeps its place until the operator clicks outside it or opens another card.
-let heldRead = null;        // { id, rank }
+let heldRead = null;        // { id, rank, unread }
 // The sessions whose waiter is connected to the board's server, and the home session, which owns the cards with no
 // owner. A reply wakes Claude at once only while the session that owns its card waits.
 let listening = { sessions: [], home: "" };
@@ -564,6 +570,101 @@ function blockWords(b) {
   if (b.t === "table") { const { head, rows } = tableParts(b); return (head ? [head] : []).concat(rows).map(r => r.join(" ")).join(" "); }
   return blockText(b);
 }
+// A `code` or `note` block, also a fenced block in structured text: its text as written, with a Copy button.
+function codeBox(b) {
+  const node = el("div", "codebox" + (b.t === "note" ? " note" : "") + (b.label ? " tagged" : ""));
+  if (b.label) node.append(el("span", "tag", b.label));
+  const pre = el("pre"); pre.append(richText(b.v, false));
+  node.append(pre, copyButton(String(b.v)));
+  return node;
+}
+// Text written the way a chat message is, shown with its structure: paragraphs split by a blank line (a single line
+// break stays a line break), two or more "- " or "* " lines in a row as a bullet list, two or more "1. " or "1) "
+// lines as a numbered list with the written numbers (one list line with an indented line under it also counts), an
+// indented line under a list line as more of that item, `inline code`, and a fenced block as a code box. A fence opens
+// at a line of three or more backticks with an optional word after them and closes at a line of at least as many
+// backticks, or at the end. A fence indented under a list item goes inside that item, its indentation taken off.
+// The rest goes through richText. A text with no line break comes out exactly as richText gives it. Text nodes only.
+function structured(text) {
+  const source = String(text == null ? "" : text).replace(/\r\n/g, "\n");
+  if (!source.includes("\n")) return richText(source, true, true);
+  const lines = source.split("\n");
+  const listLine = (line) => {
+    const bullet = /^[-*] (.*)$/.exec(line || ""), numbered = /^(\d+)[.)] (.*)$/.exec(line || "");
+    return bullet ? { kind: "ul", text: bullet[1] } : numbered ? { kind: "ol", no: Number(numbered[1]), text: numbered[2] } : null;
+  };
+  const indented = (line) => /^\s+\S/.test(line || "");
+  const parts = [];  // { kind: "p", rows } or { kind: "ul" | "ol", items: [{ no, rows }] } or { kind: "code", v }
+  let open = null;   // the paragraph or list that the next line can join
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = /^(\s*)(`{3,})\s*[\w+.#-]*\s*$/.exec(line);
+    if (fence && i < lines.length - 1) {  // a fence on the last line has nothing to hold and stays text
+      const [, indent, ticks] = fence;
+      let end = i + 1;
+      while (end < lines.length && !(/^\s*`+\s*$/.test(lines[end]) && lines[end].trim().length >= ticks.length)) end++;
+      const v = lines.slice(i + 1, end).map(row => row.startsWith(indent) ? row.slice(indent.length) : row.trimStart()).join("\n");
+      if (indent && open && open.kind !== "p") open.items[open.items.length - 1].rows.push({ code: v });
+      else { parts.push({ kind: "code", v }); open = null; }
+      i = end; continue;
+    }
+    if (!line.trim()) { open = null; continue; }
+    const item = listLine(line);
+    const next = listLine(lines[i + 1]);
+    if (item && ((open && open.kind === item.kind) || (next && next.kind === item.kind) || indented(lines[i + 1]))) {
+      if (!open || open.kind !== item.kind) { open = { kind: item.kind, items: [] }; parts.push(open); }
+      open.items.push({ no: item.no, rows: [item.text] });
+      continue;
+    }
+    if (open && open.kind !== "p" && /^\s/.test(line)) { open.items[open.items.length - 1].rows.push(line.trim()); continue; }
+    if (!open || open.kind !== "p") { open = { kind: "p", rows: [] }; parts.push(open); }
+    open.rows.push(line);
+  }
+  if (parts.length === 1 && parts[0].kind === "p" && parts[0].rows.length === 1) return inlineCode(parts[0].rows[0]);
+
+  // The rows of one paragraph or list item: lines with a line break between them, and code boxes.
+  const joined = (node, rows) => {
+    rows.forEach((row, n) => {
+      if (typeof row !== "string") { node.append(codeBox({ t: "code", v: row.code })); return; }
+      if (typeof rows[n - 1] === "string") node.append(el("br"));
+      node.append(inlineCode(row));
+    });
+    return node;
+  };
+  const frag = document.createDocumentFragment();
+  for (const part of parts) {
+    if (part.kind === "code") { frag.append(codeBox({ t: "code", v: part.v })); continue; }
+    if (part.kind === "p") { frag.append(joined(el("p"), part.rows)); continue; }
+    const list = el(part.kind);
+    for (const item of part.items) { const li = joined(el("li"), item.rows); if (part.kind === "ol") li.value = item.no; list.append(li); }
+    frag.append(list);
+  }
+  return frag;
+}
+// Text between single backticks as fixed-width code, with no links, chips or converted times, when the first backtick
+// starts the line or follows a space, "(", "[" or a quote (so a backtick inside a web address is not code). The rest
+// through richText.
+function inlineCode(line) {
+  const frag = document.createDocumentFragment(); let last = 0;
+  for (const m of line.matchAll(/(^|[\s(["'“‘])`([^`]+)`/g)) {
+    frag.append(richText(line.slice(last, m.index + m[1].length), true, true), el("code", "inline", m[2]));
+    last = m.index + m[0].length;
+  }
+  frag.append(richText(line.slice(last), true, true)); return frag;
+}
+// The person's reply to an item: the chosen option as written, then their own text with its structure.
+function replyText(choice, reply) {
+  const txt = el("div", "txt");
+  if (choice) txt.append(richText(choice, true, true));
+  if (choice && reply) txt.append("\n");
+  if (reply) txt.append(structured(reply));
+  return txt;
+}
+// A transcript line of the person on an item starts with the option they chose when it is one: "done" for "Mark done".
+function splitChoice(text, item) {
+  const [first, ...rest] = String(text).split("\n");
+  return item && (item.options || []).concat("done").includes(first) ? { choice: first, reply: rest.join("\n") } : { choice: "", reply: String(text) };
+}
 // owner: { stream, item } when the blocks belong to a card or an item, so each block gets a pin control.
 function renderBlocks(blocks, owner) {
   const box = el("div", "blocks");
@@ -573,12 +674,8 @@ function renderBlocks(blocks, owner) {
     if (b.t === "p") node = rich("p", null, b.v);
     else if (b.t === "h") node = rich("h4", null, b.v);
     else if (b.t === "list") { node = el("ul"); for (const x of b.v || []) node.append(rich("li", null, x)); }
-    else if (b.t === "code" || b.t === "note") {
-      node = el("div", "codebox" + (b.t === "note" ? " note" : "") + (b.label ? " tagged" : ""));
-      if (b.label) node.append(el("span", "tag", b.label));
-      const pre = el("pre"); pre.append(richText(b.v, false));
-      node.append(pre, copyButton(String(b.v)));
-    } else if (b.t === "table") {
+    else if (b.t === "code" || b.t === "note") node = codeBox(b);
+    else if (b.t === "table") {
       const { head, rows } = tableParts(b);
       node = el("div", "tablebox"); const t = el("table");
       if (head) { const tr = el("tr"); for (const h of head) tr.append(rich("th", null, h)); t.append(tr); }
@@ -632,7 +729,7 @@ function pinnable(node, stream, source, text) {
   }
   return wrap;
 }
-function said(who, text, cls) { const d = el("div", "said" + (cls ? " " + cls : "")); d.append(el("div", "who", who), rich("div", "txt", text)); return d; }
+function said(who, text, cls, choice) { const d = el("div", "said" + (cls ? " " + cls : "")); d.append(el("div", "who", who), replyText(choice, text)); return d; }
 function logTalk(stream, item, kind, text) {
   if (!text || !stream) return;
   state.db.collection("talk").add({ stream, item: item || "", who: "you", kind, text, at: new Date().toISOString() }).catch(() => {});
@@ -659,8 +756,7 @@ function renderItem(item) {
   card.append(head);
   if (item.blocks && !closed) card.append(renderBlocks(item.blocks, { stream: item.stream, item: item.id }));
   if (sent || closed) {
-    const mine = [item.choice, item.reply].filter(Boolean).join("\n");
-    if (mine) card.append(said("You", mine));
+    if (item.choice || item.reply) card.append(said("You", item.reply, null, item.choice));
     if (item.answer) card.append(said("Claude", item.answer, "claude"));
     if (sent) {
       const row = el("div", "row"); row.append(el("span", "wait", unseen(item) ? "Sent, waiting for Claude." : "Claude has read this and is working on it."));
@@ -710,12 +806,20 @@ function facts(s) {
   return { mine, asked, open, sent, unread, readAt, rank: open.length ? 0 : unread ? 1 : 2 };
 }
 function rankOf(s) { return heldRead && heldRead.id === s.id ? heldRead.rank : facts(s).rank; }
-// Cards that need the person first, then cards with news, then the rest. Within a rank an overdue parked card goes
-// first, then the session's order.
+// Cards on the board go by state in this order. A card without a state, or with another one, goes with idle.
+const STATE_ORDER = ["you", "running", "blocked", "idle", "parked", "done"];
+// Within a state, cards with the "new" pill first. Then parked cards by due time, soonest first (so an overdue card
+// leads), those without a readable due last; other cards need the person first, then have news, then the rest. Then
+// the session's order.
 function streamOrder(a, b) {
-  const overdue = (s) => { const note = parkedNote(s); return note && note.overdue ? 0 : 1; };
-  return rankOf(a) - rankOf(b) || overdue(a) - overdue(b) || (a.order || 0) - (b.order || 0);
+  const group = (s) => { const n = STATE_ORDER.indexOf(String(s.state || "idle")); return n < 0 ? STATE_ORDER.indexOf("idle") : n; };
+  const unread = (s) => (heldRead && heldRead.id === s.id ? heldRead.unread : facts(s).unread) ? 0 : 1;
+  const due = (s) => { const t = logTime(s.due); return isFinite(t) ? t : Infinity; };
+  const inGroup = a.state === "parked" ? due(a) - due(b) : rankOf(a) - rankOf(b);  // Infinity - Infinity is NaN, which falls through
+  return group(a) - group(b) || unread(a) - unread(b) || inGroup || (a.order || 0) - (b.order || 0);
 }
+// The archive keeps the order it had: need the person first, then news, then the rest, then the session's order.
+function archiveOrder(a, b) { return rankOf(a) - rankOf(b) || (a.order || 0) - (b.order || 0); }
 
 // A parked card says what it waits on and when it is due: `waitingOn`, `due` (ISO UTC) and `atDue`, written by the
 // session. Returns the line shown for it, with the due time in the chosen zone, and whether that time is past. A card
@@ -736,16 +840,24 @@ function markParked(s, head, title) {
   head.append(el("span", "stream-line" + (note.overdue ? " overdue" : ""), note.text));
 }
 
+// One of Claude's transcript lines in "New since you last read": its time, then its text on the same line, or below
+// the time with its structure when the text has more than one line.
+function freshLine(t) {
+  const text = String(t.text || ""); const li = el("li");
+  li.append(el("time", null, showTime(t.at, "time") + " " + zoneLabel(logTime(t.at))));
+  if (!text.trim().includes("\n")) { li.append(" ", structured(text)); return li; }
+  const body = el("div"); body.append(structured(text)); li.append(body); return li;
+}
 function updatesFace(s, f) {
   const face = el("div", "face");
   if (f.unread) {
     const row = el("div", "row");
     const b = el("button", "primary", "Mark read");
-    b.addEventListener("click", async () => { b.disabled = true; heldRead = { id: s.id, rank: f.rank }; try { await state.db.doc("reads/" + s.id).set({ at: [new Date().toISOString(), String(s.updatedAt || "")].sort().pop() }); } catch (e) { fail(e); } });
+    b.addEventListener("click", async () => { b.disabled = true; heldRead = { id: s.id, rank: f.rank, unread: f.unread }; try { await state.db.doc("reads/" + s.id).set({ at: [new Date().toISOString(), String(s.updatedAt || "")].sort().pop() }); } catch (e) { fail(e); } });
     row.append(b, el("span", "wait", "Marks everything below as read.")); 
     const fresh = state.talk.filter(t => t.stream === s.id && t.who === "claude" && String(t.at || "") > f.readAt).sort((a, b) => String(a.at).localeCompare(String(b.at)));
     const box = el("div", "newbox"); box.append(el("div", "sub", "New since you last read"));
-    if (fresh.length) { const ul = el("ul"); for (const t of fresh) { const li = el("li"); li.append(el("time", null, showTime(t.at, "time") + " " + zoneLabel(logTime(t.at))), richText(" " + (t.text || ""), true, true)); ul.append(li); } box.append(ul); }
+    if (fresh.length) { const ul = el("ul"); for (const t of fresh) ul.append(freshLine(t)); box.append(ul); }
     else if (s.news) box.append(timed("p", null, s.news));
     box.append(row); face.append(box);
   }
@@ -795,7 +907,8 @@ function talkFace(s) {
     const who = el("div", "who"); who.append(el("b", null, t.who === "claude" ? "Claude" : "You"));
     who.append(document.createTextNode(" · " + showTime(t.at, "stamp") + " " + zoneLabel(logTime(t.at)) + " · " + (kinds[t.kind] || t.kind || "") + (item && t.who !== "claude" ? " on: " : "")));
     if (item && t.who !== "claude") who.append(zoneTimes(item.title || ""));
-    d.append(who, rich("div", "txt", t.text || "")); box.append(pinnable(d, s.id, { from: "talk", talk: t.id }, t.text || ""));
+    const parts = t.who !== "claude" ? splitChoice(t.text || "", item) : { choice: "", reply: t.text || "" };
+    d.append(who, replyText(parts.choice, parts.reply)); box.append(pinnable(d, s.id, { from: "talk", talk: t.id }, t.text || ""));
   }
   face.append(box); return face;
 }
@@ -923,15 +1036,43 @@ function renderBar() {
   document.getElementById("listening").textContent = waits(listening.home) ? "Claude is listening" : "Claude reads replies at its next turn";
 }
 
+// The card to keep in place: the card that holds the focus, else the card the person just clicked, else the first
+// open card among those shown in the top half of the window, else the first of them. shown: [{ id, open }] in order.
+function chooseAnchor(focusedId, clickedId, shown) {
+  if (focusedId) return focusedId;
+  if (clickedId) return clickedId;
+  const card = shown.find(c => c.open) || shown[0];
+  return card ? card.id : null;
+}
+// The card of the person's last click or tap, for the renders it causes, the later ones after a save included. A
+// wheel or touch scroll, or more than CLICK_ANCHOR_MS, ends it.
+const CLICK_ANCHOR_MS = 2000;
+let lastClick = { id: "", at: 0 };
+function liveCardOf(node) { const card = node && node.closest ? node.closest("#streams > .stream") : null; return card ? card.dataset.stream : ""; }
+document.addEventListener("pointerdown", (ev) => { lastClick = { id: liveCardOf(ev.target), at: Date.now() }; }, true);
+for (const name of ["wheel", "touchmove"]) document.addEventListener(name, () => { lastClick = { id: "", at: 0 }; }, { passive: true });
+// The card the person is reading, with its top, to put it back in place when a re-render changes the order of the cards.
+function readingAnchor() {
+  const cards = liveCards();
+  const shown = cards.filter(c => { const r = c.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight / 2; })
+    .map(c => ({ id: c.dataset.stream, open: c.querySelector(".stream-head").getAttribute("aria-expanded") === "true" }));
+  const clicked = Date.now() - lastClick.at < CLICK_ANCHOR_MS ? lastClick.id : "";
+  const id = chooseAnchor(liveCardOf(document.activeElement), clicked, shown);
+  const card = cards.find(c => c.dataset.stream === id);
+  return card ? { id, top: card.getBoundingClientRect().top } : null;
+}
+function liveCards() { return [...document.getElementById("streams").children].filter(c => c.dataset && c.dataset.stream); }
+// How far to scroll so a card whose top moved from oldTop to newTop is back where it was. No card now: no scroll.
+function scrollShift(oldTop, newTop) { return newTop == null ? 0 : newTop - oldTop; }
 function render() {
   const active = document.activeElement; const keep = active && active.id ? { id: active.id, a: active.selectionStart, b: active.selectionEnd } : null;
   const y = window.scrollY;
+  const anchor = readingAnchor(); const orderBefore = liveCards().map(c => c.dataset.stream).join("\n");
   const err = document.getElementById("err"); err.hidden = !state.error; err.textContent = state.error;
   const sb = document.getElementById("streams");
   if (state.loaded < COLLECTIONS.length && !state.error) sb.replaceChildren(el("div", "empty", "Loading the board…"));
   else {
-    const sorted = state.streams.slice().sort(streamOrder);
-    const live = sorted.filter(x => !x.archived), old = sorted.filter(x => x.archived);
+    const live = state.streams.filter(x => !x.archived).sort(streamOrder), old = state.streams.filter(x => x.archived).sort(archiveOrder);
     sb.replaceChildren(...live.map(renderStream));
     document.getElementById("archiveSec").hidden = !old.length;
     document.getElementById("archiveSum").textContent = "Archive (" + old.length + ")";
@@ -942,6 +1083,11 @@ function render() {
   renderLog();
   if (keep) { const e = document.getElementById(keep.id); if (e) { e.focus(); try { e.setSelectionRange(keep.a, keep.b); } catch (x) {} } }
   window.scrollTo(0, y);
+  // Only a change of order moves the card being read. An archived card is no longer in the list and moves nothing.
+  if (anchor && liveCards().map(c => c.dataset.stream).join("\n") !== orderBefore) {
+    const card = liveCards().find(c => c.dataset.stream === anchor.id);
+    window.scrollBy(0, scrollShift(anchor.top, card ? card.getBoundingClientRect().top : null));
+  }
 }
 
 // A reply Claude has not read yet: Claude stamps seenAt on an item when it reads the reply.
@@ -1156,8 +1302,10 @@ function logTime(at) {
 function endsSentence(before) {
   return before.length > 3 && !/^\d+$/.test(before) && !/(^|\s)(e\.g|i\.e|vs)$/i.test(before);
 }
+// The structure marks of a text left out: fence lines, a leading "- ", "* " or "1. ", and backticks.
 function firstSentence(text) {
-  const whole = String(text == null ? "" : text).trim();
+  const lines = String(text == null ? "" : text).split("\n").filter(line => !/^\s*`{3,}/.test(line));
+  const whole = lines.map(line => line.replace(/^\s*(?:[-*]|\d+[.)]) /, "")).join("\n").replace(/`/g, "").trim();
   let end = whole.length;
   for (const m of whole.matchAll(/[.!?](?=\s|$)|\n/g)) {
     if (m[0] === "\n") { end = m.index; break; }

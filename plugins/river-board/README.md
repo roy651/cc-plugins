@@ -26,6 +26,13 @@ stream to it. You answer on it, per item.
   listening.
 - **Parked cards with a due time**: a parked card shows under its title what it waits on and when it is due, in
   your zone, and says when it is overdue. At the due time the session wakes by itself to run its check or ask you.
+- **Parked cards carry no open ask**: `board.py check` names a parked card that still has an open or answered item.
+- **Structure in replies**: Claude's transcript lines and answers, and your own replies, show paragraphs, bullet
+  and numbered lists, `inline code`, and fenced blocks as code boxes with a Copy button.
+- **Findings that stay current**: the server stamps when a card's Updates and findings were last written, and
+  `board.py check` names a card whose transcript ran 5 or more of Claude's lines past them.
+- **Cards in a steady order**: by state (your move, running, blocked, idle, parked, done), news first within a
+  state, parked cards by due time. When the order changes while you read, the card you look at stays in place.
 - **Alerts**: a chime when a new item needs you while the tab is not in front.
 - **An archive** for finished streams, and **a log**: every card's transcript in one timeline, one short line each,
   folded until you open it, and off in the cog if you do not use it.

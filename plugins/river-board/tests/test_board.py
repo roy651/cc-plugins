@@ -354,6 +354,24 @@ class ServerTest(BoardTest):
         # A restore keeps a card as it was saved.
         self.assertEqual(self.restore_write({"op": "set", "collection": "streams", "doc_id": "s3", "data": {"title": "Saved", "state": "parked"}})[0], 200)
 
+    def test_writing_blocks_stamps_blocks_at(self):
+        self.start_server()
+        before = utc_in(-1)
+        self.write({"op": "set", "collection": "streams", "doc_id": "s1", "data": {"title": "T", "blocks": [{"t": "p", "v": "a"}]}})
+        stamped = self.call("GET", "/api/docs/streams/s1")[1]["data"]["blocksAt"]
+        self.assertTrue(before < stamped <= utc_in(1), stamped)
+        self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"title": "T2", "next": "x"}})
+        self.assertEqual(self.call("GET", "/api/docs/streams/s1")[1]["data"]["blocksAt"], stamped)
+        time.sleep(0.01)
+        self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"blocks": []}})
+        self.assertGreater(self.call("GET", "/api/docs/streams/s1")[1]["data"]["blocksAt"], stamped)
+        self.write({"op": "set", "collection": "streams", "doc_id": "s2", "data": {"title": "No blocks"}})
+        self.assertNotIn("blocksAt", self.call("GET", "/api/docs/streams/s2")[1]["data"])
+        self.restore_write({"op": "set", "collection": "streams", "doc_id": "s3", "data": {"title": "Saved", "blocks": [], "blocksAt": "2026-01-01T00:00:00Z"}},
+                           {"op": "set", "collection": "streams", "doc_id": "s4", "data": {"title": "Saved bare", "blocks": []}})
+        self.assertEqual(self.call("GET", "/api/docs/streams/s3")[1]["data"]["blocksAt"], "2026-01-01T00:00:00Z")
+        self.assertNotIn("blocksAt", self.call("GET", "/api/docs/streams/s4")[1]["data"])
+
     def test_one_server_per_project(self):
         self.start_server()
         second = subprocess.run([sys.executable, str(SERVER), "--project", str(self.project)], capture_output=True, text=True, timeout=10)
@@ -552,7 +570,7 @@ console.log(JSON.stringify([
         ])
 
     def test_page_parked_line_tooltip_and_order(self):
-        script = self.page_helpers() + "\n".join(page_function(name) for name in ["parkedNote", "markParked", "streamOrder"]) + """
+        script = self.order_script() + """
 Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
 applyZone("Asia/Jerusalem");
 const card = (id, fields) => Object.assign({ id, title: id, state: "parked", waitingOn: "Eyal's reply", due: "2026-12-09T08:00:00Z", atDue: "ask" }, fields);
@@ -561,11 +579,10 @@ const show = (s) => {
   head.append(title); markParked(s, head, title);
   return { line: shape(head).slice(1), tooltip: title.title };
 };
-const rankOf = () => 2;
-const sorted = (cards) => cards.sort(streamOrder).map(s => s.id);
+const sorted = (cards, order = streamOrder) => cards.sort(order).map(s => s.id);
 const late = { due: "2026-12-07T22:30:00Z" };
 const order = sorted([card("coming", { order: 1 }), card("late", Object.assign({ order: 2 }, late))]);
-const archivedOrder = sorted([card("coming", { order: 1 }), card("shelved", Object.assign({ order: 2, archived: true }, late))]);
+const archivedOrder = sorted([card("shelved", Object.assign({ order: 2, archived: true }, late)), card("coming", { order: 1, archived: true })], archiveOrder);
 const mixedOrder = sorted([{ id: "running", state: "running", order: 1 }, card("late", Object.assign({ order: 2 }, late))]);
 console.log(JSON.stringify({
   coming: show(card("coming")),
@@ -588,9 +605,69 @@ console.log(JSON.stringify({
         for name in ["bare", "running", "badDue", "archived"]:
             self.assertEqual(result[name], {"line": [], "tooltip": ""}, name)
         self.assertEqual(result["order"], ["late", "coming"])
+        # The archive keeps the session's order, whatever the due times.
         self.assertEqual(result["archivedOrder"], ["coming", "shelved"])
-        # Within one rank an overdue parked card also goes before a card that is not parked.
-        self.assertEqual(result["mixedOrder"], ["late", "running"])
+        # A running card goes before a parked one, overdue or not.
+        self.assertEqual(result["mixedOrder"], ["running", "late"])
+
+    def order_script(self):
+        """The page's card order with the stand-in document and an empty board state the test fills in."""
+        page = PAGE.read_text()
+        consts = [line for line in page.splitlines() if line.startswith("const STATE_ORDER")]
+        names = ["parkedNote", "markParked", "facts", "rankOf", "streamOrder", "archiveOrder", "scrollShift", "chooseAnchor"]
+        return self.page_helpers() + "let heldRead = null;\nconst state = { items: [], reads: [], streams: [] };\nconst editing = new Set();\n" + "\n".join(consts) + "\n" + "\n".join(page_function(name) for name in names) + "\n"
+
+    def test_page_orders_cards_by_state(self):
+        script = self.order_script() + """
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+const card = (id, state, fields) => Object.assign({ id, title: id, state }, fields);
+const parkedCard = (id, fields) => card(id, "parked", Object.assign({ waitingOn: "a run", atDue: "check" }, fields));
+const news = { updatedAt: "2026-12-08T11:00:00Z" };
+const cards = [
+  card("done", "done", { order: 1 }),
+  parkedCard("noDue", { order: 1 }),
+  parkedCard("mid", { order: 2, due: "2026-12-08T10:00:00Z" }),
+  parkedCard("lateNew", Object.assign({ order: 3, due: "2026-12-09T12:00:00Z" }, news)),
+  parkedCard("soon", { order: 4, due: "2026-12-08T09:00:00Z" }),
+  card("idle2New", "idle", Object.assign({ order: 2 }, news)),
+  card("idle1", "idle", { order: 1 }),
+  card("blocked", "blocked", { order: 1 }),
+  card("run3", "running", { order: 3 }),
+  card("run2Asks", "running", { order: 2 }),
+  card("run1", "running", { order: 1 }),
+  card("you2", "you", { order: 2 }),
+  card("you1Asks", "you", { order: 3 }),
+  card("you3", "you", { order: 1 }),
+];
+// One card per group with an open item: the old rule puts it first by rank, against the session's order.
+state.items = [{ id: "i1", stream: "you1Asks", status: "open" }, { id: "i2", stream: "run2Asks", status: "open" }];
+const oldRule = (a, b) => rankOf(a) - rankOf(b) || (a.order || 0) - (b.order || 0);
+const ids = (list) => list.map(s => s.id);
+const inState = (name, order) => ids(cards.filter(s => s.state === name).sort(order));
+console.log(JSON.stringify({
+  order: ids(cards.slice().sort(streamOrder)),
+  you: [inState("you", streamOrder), inState("you", oldRule)],
+  running: [inState("running", streamOrder), inState("running", oldRule)],
+  shift: [scrollShift(120, 340), scrollShift(120, -80), scrollShift(120, null), scrollShift(120, undefined)],
+  anchor: [
+    chooseAnchor("B", "A", [{ id: "A", open: true }, { id: "B", open: false }]),
+    chooseAnchor("", "B", [{ id: "A", open: true }, { id: "B", open: false }]),
+    chooseAnchor("", "", [{ id: "x", open: false }, { id: "y", open: true }]),
+    chooseAnchor("", "", [{ id: "x", open: false }]),
+    chooseAnchor("", "", []),
+  ],
+}));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["order"], ["you1Asks", "you3", "you2", "run2Asks", "run1", "run3", "blocked", "idle2New", "idle1",
+                                           "lateNew", "soon", "mid", "noDue", "done"])
+        self.assertEqual(result["you"], [["you1Asks", "you3", "you2"]] * 2)
+        self.assertEqual(result["running"], [["run2Asks", "run1", "run3"]] * 2)
+        # The scroll that puts the card being read back where it was, and none when the card is gone.
+        self.assertEqual(result["shift"], [220, -200, 0, 0])
+        # The focused card first, then the clicked one (B opened right after "Mark read" in A), then the first open
+        # card shown, then the first card shown.
+        self.assertEqual(result["anchor"], ["B", "B", "y", "x", None])
 
     def test_page_has_no_regex_lookbehind(self):
         """Safari before 16.4 cannot parse a lookbehind, and one in the page's script stops the whole page."""
@@ -622,7 +699,7 @@ console.log(JSON.stringify([
         self.write({"op": "set", "collection": "streams", "doc_id": "s1", "data": {"title": "Times", "summary": "summary " + written, "blocks": blocks}})
         page = self.call("GET", "/", token="")[1].decode()
         card = self.call("GET", "/api/docs/streams/s1")[1]["data"]
-        names = ["richText", "rich", "renderBlocks", "copyButton", "pathAtStart", "trimUrl", "webLink", "pathChip", "blockText", "tableParts"]
+        names = ["richText", "rich", "renderBlocks", "codeBox", "copyButton", "pathAtStart", "trimUrl", "webLink", "pathChip", "blockText", "tableParts"]
         consts = [line for line in page.splitlines() if line.startswith(("const FILE_EXT", "const WORD", "const PATH_START"))]
         script = self.page_helpers(page) + "\n".join(consts) + "\n" + "\n".join(page_function(name, page) for name in names) + """
 const card = """ + json.dumps(card) + """;
@@ -639,6 +716,125 @@ console.log(JSON.stringify({ summary, blocks: box.children.map(textOf), passed }
         self.assertEqual(result["summary"], "summary 12-07 15:54 GMT+2")
         self.assertEqual(result["blocks"], ["p 12-07 15:54 GMT+2", "note " + written + "Copy", "code " + written + "Copy"])
         self.assertEqual(result["passed"], ["p " + written])
+
+    # `tree` turns nodes into JSON: a string for text, [tag.class#value, children...] for an element.
+    TREE = """
+const tree = (n) => typeof n === "string" ? n : [n.tag + (n.className ? "." + n.className.replace(/ /g, ".") : "") + (n.value ? "#" + n.value : "")].concat(n.children.map(tree).filter(c => c !== ""));
+const rendered = (frag) => frag.children.map(tree).filter(c => c !== "");
+"""
+
+    def structure_script(self, page=None):
+        """The page's text helpers and its structured-text renderer, with the stand-in document."""
+        page = PAGE.read_text() if page is None else page
+        names = ["richText", "rich", "structured", "inlineCode", "codeBox", "copyButton", "pathAtStart", "trimUrl", "webLink",
+                 "pathChip", "freshLine", "replyText", "splitChoice", "said", "firstSentence", "endsSentence"]
+        consts = [line for line in page.splitlines() if line.startswith(("const FILE_EXT", "const WORD", "const PATH_START", "const LOG_LINE_MAX"))]
+        return self.page_helpers(page) + "\n".join(consts) + "\n" + "\n".join(page_function(name, page) for name in names) + self.TREE
+
+    def test_page_structures_text(self):
+        script = self.structure_script() + """
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+applyZone("Asia/Jerusalem");
+const copied = [];
+const realCopy = copyButton;
+copyButton = (text) => { copied.push(text); return realCopy(text); };
+const run = (text) => rendered(structured(text));
+const oneLine = "see https://x.io/a and /tmp/a.py at 13:54 UTC";
+console.log(JSON.stringify({
+  paragraphs: run("first line\\nsecond line\\n\\nnext paragraph"),
+  bullets: run("Steps:\\n- one\\n* two"),
+  numbered: run("3. three\\n4) four"),
+  continued: run("- one\\n  more of one\\n- two"),
+  inline: run("run `13:54 UTC /tmp/x.py` now\\nnext"),
+  fenced: run("Run:\\n```sh\\necho 12-07 13:54 UTC <b>\\n```\\nafter"),
+  unclosed: run("x\\n```\\nline a\\n\\nline b"),
+  markup: run("<img onerror=x>\\nsecond"),
+  oneLine: [run(oneLine), rendered(richText(oneLine, true, true))],
+  converts: run("at 13:54 UTC, `13:54 UTC`\\nnext"),
+  spacedFence: run("Run:\\n``` bash\\nls -la\\n```\\nThen check the result."),
+  longerCloser: run("```\\ncode\\n````\\nafter"),
+  endsOnFence: run("Look:\\n```bash"),
+  fenceInItem: run("1. run\\n   ```\\n   cmd\\n   ```"),
+  oneLiners: ["- no", "12. December was slow", "1. yes 2. no", "* starred"].map(text => [run(text), rendered(richText(text, true, true))]),
+  lonely: [run("Notes:\\n12. December was slow\\nThen better."), run("Before\\n- x\\nAfter")],
+  backtickUrl: [run("see\\nhttps://x.io/`a`/b"), rendered(richText("https://x.io/`a`/b", true, true))],
+  copied,
+}));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["paragraphs"], [["p", "first line", ["br"], "second line"], ["p", "next paragraph"]])
+        self.assertEqual(result["bullets"], [["p", "Steps:"], ["ul", ["li", "one"], ["li", "two"]]])
+        self.assertEqual(result["numbered"], [["ol", ["li#3", "three"], ["li#4", "four"]]])
+        self.assertEqual(result["continued"], [["ul", ["li", "one", ["br"], "more of one"], ["li", "two"]]])
+        self.assertEqual(result["inline"], [["p", "run ", ["code.inline", "13:54 UTC /tmp/x.py"], " now", ["br"], "next"]])
+        self.assertEqual(result["fenced"], [["p", "Run:"], ["div.codebox", ["pre", "echo 12-07 13:54 UTC <b>"], ["button.small.copy", "Copy"]], ["p", "after"]])
+        self.assertEqual(result["unclosed"], [["p", "x"], ["div.codebox", ["pre", "line a\n\nline b"], ["button.small.copy", "Copy"]]])
+        self.assertEqual(result["markup"], [["p", "<img onerror=x>", ["br"], "second"]])
+        self.assertEqual(result["oneLine"][0], result["oneLine"][1])
+        self.assertIn(["span.pathchip", ["code", "/tmp/a.py"], ["button", "Copy path"]], result["oneLine"][0])
+        self.assertEqual(result["converts"], [["p", "at ", ["span.ztime", "15:54 GMT+2"], ", ", ["code.inline", "13:54 UTC"], ["br"], "next"]])
+        box = lambda code: ["div.codebox", ["pre", code], ["button.small.copy", "Copy"]]
+        self.assertEqual(result["spacedFence"], [["p", "Run:"], box("ls -la"), ["p", "Then check the result."]])
+        self.assertEqual(result["longerCloser"], [box("code"), ["p", "after"]])
+        self.assertEqual(result["endsOnFence"], [["p", "Look:", ["br"], "```bash"]])
+        self.assertEqual(result["fenceInItem"], [["ol", ["li#1", "run", box("cmd")]]])
+        for rendered_text, old_path in result["oneLiners"]:
+            self.assertEqual(rendered_text, old_path)
+        self.assertEqual(result["oneLiners"][0][0], ["- no"])
+        self.assertEqual(result["lonely"], [[["p", "Notes:", ["br"], "12. December was slow", ["br"], "Then better."]],
+                                            [["p", "Before", ["br"], "- x", ["br"], "After"]]])
+        # No inline code in the address. The link itself still ends at the backtick, as richText always cut it.
+        self.assertEqual(result["backtickUrl"][0], [["p", "see", ["br"]] + result["backtickUrl"][1]])
+        self.assertNotIn("code.inline", json.dumps(result["backtickUrl"]))
+        self.assertEqual(result["copied"], ["echo 12-07 13:54 UTC <b>", "line a\n\nline b", "ls -la", "code", "cmd"])
+
+    def test_page_new_since_replies_and_log_rows(self):
+        script = self.structure_script() + """
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+applyZone("Asia/Jerusalem");
+const raw = "Done:\\n1. ran `board.py check`\\n2. wrote the card";
+const item = { options: ["1. Go with the plan", "2. Wait"] };
+const oneLine = "one line at 13:54 UTC";
+const talkSide = splitChoice("1. Go with the plan\\n- first\\n- second", item);
+console.log(JSON.stringify({
+  threeLines: tree(freshLine({ at: "2026-12-08T10:00:00Z", text: raw })),
+  oneLine: [tree(freshLine({ at: "2026-12-08T10:00:00Z", text: oneLine })).slice(3), rendered(structured(oneLine))],
+  choiceOnly: tree(said("You", "", null, "1. Go with the plan")),
+  choiceAndReply: tree(replyText(talkSide.choice, talkSide.reply)),
+  notAChoice: splitChoice("1. my own words\\nmore", item),
+  log: ["- first item. More", "1. run `board.py check` now.\\nmore", "```\\nls -la\\n```", "plain. text"].map(firstSentence),
+}));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["threeLines"], ["li", ["time", "12:00 GMT+2"], ["div", ["p", "Done:"], ["ol", ["li#1", "ran ", ["code.inline", "board.py check"]], ["li#2", "wrote the card"]]]])
+        # One line: a space after the time, then the same nodes the transcript gives.
+        self.assertEqual(result["oneLine"], [["one line at ", ["span.ztime", "15:54 GMT+2"]]] * 2)
+        self.assertEqual(result["choiceOnly"], ["div.said", ["div.who", "You"], ["div.txt", "1. Go with the plan"]])
+        self.assertEqual(result["choiceAndReply"], ["div.txt", "1. Go with the plan", "\n", ["ul", ["li", "first"], ["li", "second"]]])
+        self.assertEqual(result["notAChoice"], {"choice": "", "reply": "1. my own words\nmore"})
+        self.assertEqual(result["log"], ["first item.", "run board.py check now.", "ls -la", "plain."])
+
+    def test_page_renders_structured_text_from_the_board(self):
+        """The served page and a talk line and an item answer as the server stores them, through the real renderer."""
+        self.start_server()
+        text = "I ran the check.\n\n1. `board.py check` reported 2 cards\n2. both fixed\n\nTo run it again:\n```\npython3 board.py check\n```"
+        self.write({"op": "set", "collection": "talk", "doc_id": "t1", "data": {"stream": "s1", "who": "claude", "kind": "update", "text": text, "at": "2026-12-08T10:00:00Z"}},
+                   {"op": "set", "collection": "items", "doc_id": "i1", "data": {"stream": "s1", "status": "closed", "answer": text}})
+        page = self.call("GET", "/", token="")[1].decode()
+        talk = self.call("GET", "/api/docs/talk/t1")[1]["data"]
+        item = self.call("GET", "/api/docs/items/i1")[1]["data"]
+        script = self.structure_script(page) + """
+applyZone("UTC");
+console.log(JSON.stringify([rendered(structured(""" + json.dumps(talk["text"]) + """)), rendered(structured(""" + json.dumps(item["answer"]) + """))]));
+"""
+        talk_tree, answer_tree = self.run_page_code(script)
+        print("\nstructure of the stored talk text: " + json.dumps(talk_tree))
+        expected = [["p", "I ran the check."],
+                    ["ol", ["li#1", ["code.inline", "board.py check"], " reported 2 cards"], ["li#2", "both fixed"]],
+                    ["p", "To run it again:"],
+                    ["div.codebox", ["pre", "python3 board.py check"], ["button.small.copy", "Copy"]]]
+        self.assertEqual(talk_tree, expected)
+        self.assertEqual(answer_tree, expected)
 
 
 class CliTest(BoardTest):
@@ -836,6 +1032,43 @@ class CliTest(BoardTest):
         self.assertEqual(findings, ["W3 Bare is parked without waitingOn, due (ISO UTC) and atDue (check or ask).",
                                     "W4 Handled was woken for its due time " + past + " but is still parked with it. Give it a new state or a new due.",
                                     "W2 Late is overdue since " + past + ", waiting on Eyal's reply (atDue ask). Handle it first."])
+
+    def test_check_reports_blocks_behind_the_transcript(self):
+        self.start_server()
+        stamp = "2026-12-08T10:00:00.000Z"
+        cards = {"five": {"no": 1, "title": "Five", "state": "running"}, "four": {"no": 2, "title": "Four", "state": "running"},
+                 "done": {"no": 3, "title": "Done", "state": "done"}, "parked": parked("Parked", "2099-01-01T08:00:00Z", no=4),
+                 "shelved": {"no": 5, "title": "Shelved", "state": "running", "archived": True}, "bare": {"no": 6, "title": "Bare", "state": "idle"}}
+        writes = [{"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test", "lastNo": 6}}]
+        for doc_id, data in cards.items():
+            writes.append({"op": "set", "collection": "streams", "doc_id": doc_id, "data": dict(data, blocksAt=stamp) if doc_id != "bare" else data})
+            count = 4 if doc_id == "four" else 5
+            for n in range(count):
+                writes.append({"op": "set", "collection": "talk", "doc_id": doc_id + str(n), "data": {"stream": doc_id, "who": "claude", "text": "x", "at": "2026-12-08T10:00:0" + str(n + 1) + "Z"}})
+            # Lines that do not count: the person's, and Claude's before the stamp.
+            writes.append({"op": "set", "collection": "talk", "doc_id": doc_id + "you", "data": {"stream": doc_id, "who": "you", "text": "x", "at": "2026-12-08T11:00:00Z"}})
+            writes.append({"op": "set", "collection": "talk", "doc_id": doc_id + "old", "data": {"stream": doc_id, "who": "claude", "text": "x", "at": "2026-12-08T09:00:00Z"}})
+        self.restore_write(*writes)
+        findings = [line for line in self.cli("check").stdout.splitlines() if "Updates and findings were" in line]
+        # Cards come in id order.
+        self.assertEqual(findings, ["W6 Bare: its Updates and findings were last rewritten at never stamped, 6 transcript lines ago. Rewrite them as the current state.",
+                                    "W1 Five: its Updates and findings were last rewritten at " + stamp + ", 5 transcript lines ago. Rewrite them as the current state."])
+
+    def test_check_reports_a_parked_card_with_an_open_ask(self):
+        self.start_server()
+        due = "2099-01-01T08:00:00Z"
+        writes = [{"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test", "lastNo": 4}},
+                  {"op": "set", "collection": "streams", "doc_id": "open", "data": parked("Open", due, no=1)},
+                  {"op": "set", "collection": "streams", "doc_id": "answered", "data": parked("Answered", due, no=2)},
+                  {"op": "set", "collection": "streams", "doc_id": "closed", "data": parked("Closed", due, no=3)},
+                  {"op": "set", "collection": "streams", "doc_id": "shelved", "data": parked("Shelved", due, no=4, archived=True)}]
+        for doc_id, status in [("open", "open"), ("answered", "answered"), ("closed", "closed"), ("shelved", "open")]:
+            writes.append({"op": "set", "collection": "items", "doc_id": "i-" + doc_id, "data": {"stream": doc_id, "status": status}})
+        self.restore_write(*writes)
+        findings = [line for line in self.cli("check").stdout.splitlines() if "open ask" in line]
+        self.assertEqual(findings, ["W1 Open is parked with an open ask. Close it, or take the card out of parking."])
+        wrote = [line for line in self.cli("check").stdout.splitlines() if "the person wrote" in line]
+        self.assertEqual(wrote, ["W2 Answered is parked and the person wrote on it. Read it, then take the card out of parking or park it again."])
 
     def test_restore_keeps_cards_parked_before_the_fields(self):
         snapshot = self.project / "snap.json"

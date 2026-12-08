@@ -51,6 +51,7 @@ NAME_TAKEN_SECONDS = 15   # a dead session's waiter holds its name until the ser
 STOP_SECONDS = 5
 STALE_AFTER = timedelta(hours=24)
 BLOCK_LINES_MAX = 30
+LINES_BEHIND_MAX = 5      # Claude's transcript lines after the last write of a card's blocks before check reports it
 STATUS_LINES_MAX = 40
 
 
@@ -467,6 +468,16 @@ def block_lines(blocks):
     return count
 
 
+def lines_behind(card, talk):
+    """How many of Claude's transcript lines on the card came after the server last stamped its blocks (blocksAt), all
+    of them when it never did."""
+    stamped = parse_time(card.get("blocksAt"))
+    mine = [t for t in talk if t.get("stream") == card["id"] and t.get("who") == "claude"]
+    if stamped is None:
+        return len(mine)
+    return sum(1 for t in mine if (parse_time(t.get("at")) or stamped) > stamped)
+
+
 def check(board, session, home):
     now = utc_now()
     findings = []
@@ -500,6 +511,14 @@ def check(board, session, home):
                 findings.append(card_name(card) + " is overdue since " + card["due"] + ", waiting on " + card["waitingOn"] + " (atDue " + card["atDue"] + "). Handle it first.")
             elif card.get("dueHandled") == card["due"] and parse_time(card["due"]) <= now:
                 findings.append(card_name(card) + " was woken for its due time " + card["due"] + " but is still parked with it. Give it a new state or a new due.")
+            if any(i.get("status") == "open" and i.get("askedBy") != "you" for i in mine):
+                findings.append(card_name(card) + " is parked with an open ask. Close it, or take the card out of parking.")
+            if any(i.get("status") == "answered" for i in mine):
+                findings.append(card_name(card) + " is parked and the person wrote on it. Read it, then take the card out of parking or park it again.")
+        if not card.get("archived") and card.get("state") not in ("done", "parked"):
+            behind = lines_behind(card, board["talk"])
+            if behind >= LINES_BEHIND_MAX:
+                findings.append(card_name(card) + ": its Updates and findings were last rewritten at " + str(card.get("blocksAt") or "never stamped") + ", " + str(behind) + " transcript lines ago. Rewrite them as the current state.")
         if not card.get("archived") and block_lines(card.get("blocks")) > BLOCK_LINES_MAX:
             findings.append(card_name(card) + ": Updates and findings runs to about " + str(block_lines(card.get("blocks"))) + " lines. Compact it.")
         updated = parse_time(card.get("updatedAt"))

@@ -245,6 +245,10 @@ class Store:
         if collection == "streams" and not restore and write["data"].get("state") == "parked":
             if not parkable(data) or iso_utc(data["due"]) <= datetime.now(timezone.utc):
                 raise Refused(400, collection + "/" + doc_id + ": a parked card needs waitingOn (what it waits on), due (an ISO UTC time in the future, such as 2026-12-09T08:00:00Z) and atDue (check or ask)")
+        # A write of a card's blocks (its Updates and findings) stamps when they were written, so `board.py check` can
+        # tell a card whose blocks fell behind its transcript. A restore keeps the snapshot's stamp.
+        if collection == "streams" and not restore and "blocks" in write["data"]:
+            data = dict(data, blocksAt=datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))
         version = (current["version"] if current else 0) + 1
         return collection, doc_id, {"id": doc_id, "data": data, "version": version}
 

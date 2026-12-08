@@ -7,7 +7,10 @@ description: Run a live management board for work that runs in several parallel 
 
 A board is one local page that the person keeps open beside the session. Claude writes the state of every work
 stream to it, and the person answers on it, per item, instead of in one long chat reply. The page is a generic
-renderer: all content lives in the board's documents, never in the page's HTML.
+renderer: all content lives in the board's documents, never in the page's HTML. It orders the cards by state (`you`,
+`running`, `blocked`, `idle`, `parked`, `done`); within a state, cards with news for the viewer come first, then
+parked cards by `due` (soonest first, those without a readable `due` last) and other cards with an open item
+before the rest, then `order`. When the order changes while the person reads, the card they look at stays in place.
 
 A small server, `board_server.py` in this skill's folder, serves the page from this machine, one server per
 project, on 127.0.0.1 only. Each document is a file, `.claude/board/data/<collection>/<id>.json` in the project
@@ -209,7 +212,8 @@ A restore writes `reads` and `pins` as they were saved. It is the only time the 
 These checks cover the cards this session owns (see "Several sessions on one board"). Run `board.py check` first:
 it reports the checks that need no judgement (missing or shared numbers, `lastNo` too low, a done or archived card
 with open items, a card waiting on the person with no open item, a parked card without its three fields, an
-overdue parked card, a long "Updates and findings" tab, an `updatedAt` in the future). The first two checks below stay with the session.
+overdue parked card, a parked card with an open ask or a reply from the person, a long "Updates and findings" tab, blocks that
+fell 5 or more of Claude's transcript lines behind, an `updatedAt` in the future). The first two checks below stay with the session.
 
 - Before any report, in the chat or on the board, list the cards whose `updatedAt` is older than the last
   decision taken in the chat, and update those cards first.
@@ -272,7 +276,9 @@ change.
   blocks, or what waits on the person, or whose move it is. Rewrite it on every update.
 - `running`, `blocked` and `next` are one sentence each. Findings go in `blocks`, the result first.
 - The blocks (the "Updates and findings" tab) hold the card's current state only: what is done, what is current,
-  what is next, and the facts needed to understand that. Rewrite them on each update, never append to them.
+  what is next, and the facts needed to understand that. Rewrite them on each update, never append to them, and
+  at every milestone rewrite them as the current state. The server stamps `blocksAt` on every write that holds
+  `blocks`; `board.py check` names a card with 5 or more of Claude's `talk` lines after it.
   Keep the tab to about 30 lines, one browser page: what was done recently, what is current, what is next, and the
   findings. Past that, compact the card: move older detail to a file under the project (and name its path in a
   block), or leave it in the transcript. Compacting goes to a sub-agent (see "Clerk work").
@@ -288,6 +294,11 @@ change.
   future keeps the card unread for ever), `updated` to the same time as short text, `news` to one line, and adds
   a `talk` line of kind `update` saying what changed. The card's "New since you last read" list is built from
   those transcript lines, so an update without one shows nothing as new.
+- Write a `talk` text and an item's `answer` with the structure a chat message has: short paragraphs separated by
+  a blank line, `- ` bullets, `1. ` numbered steps, backticks around a command, path or identifier, and a fenced
+  block (three backticks on a line before and after) for a command meant to be copied. The page shows that
+  structure, and a fenced block as a code box with a Copy button. Keep them short: the full report stays in the
+  chat. A draft note for a colleague never goes in a fenced block: it stays a `note` block.
 - An item states the decision or action so that it stands alone, puts the recommended option first in
   `recommend`, and carries the exact command or draft message in a block. Adding an item also adds a `talk` line
   of kind `ask`.
@@ -312,7 +323,7 @@ and Claude's own check. So:
   person's own question, a decision, a finding), **Reply** (their choice and their text, verbatim). When it is
   `false` or absent, write one line per reply that names the card as `W<n> <title>`.
 - Act. Then write `answer` on the item, set `status` to `closed` (or back to `open` with an `answer` when it still
-  needs them), and add a `talk` line of kind `answer`.
+  needs them), and add a `talk` line of kind `answer`. Write both with the structure "Writing a card" describes.
 - An answer to a note the person wrote on a card (an item with `askedBy: "you"`) is always also written as a
   `talk` line of kind `answer`. The Updates side of the card no longer shows notes, so the transcript is the only
   place the person sees the answer.
@@ -334,16 +345,21 @@ way. A parked card says what it waits on and when it is due, so the waiter can w
   A restore is not checked, so cards parked before these fields existed come back as they were.
 - The page shows a line under the title of a parked card, on the collapsed and the open card, `Parked. Waiting on
   <waitingOn>. Due <day and time in the viewer's zone>.`, and the same text when the person hovers the title. Past
-  `due` the line turns to the warning colour and ends with `Overdue.`, and the card sorts first within its rank
-  (cards that need the person, cards with news, the rest). An archived card shows no line.
+  `due` the line turns to the warning colour and ends with `Overdue.`. Parked cards sort by `due`, so an overdue
+  card is the first of them (see the order at the top). An archived card shows no line.
+- A parked card carries no open ask. When parking, close the card's open and answered items: their content stays
+  reachable from the card's blocks. `board.py check` names a parked card with an open ask, and one the person wrote
+  on. When the person writes on a parked card or its due time comes, first take the card out of parking (`you`
+  when opening an ask, `running` when working on it). A fresh ask has the options `Got it (I write what)`, `Not
+  yet, park again until a date` and `Drop it`. When the answer is "not yet", park the card again with a new `due`.
 - The waiter ends when `due` is reached on a parked card this session owns that is not archived, unless
   `dueHandled` equals `due`. `board.py status` marks such a card `OVERDUE` and `board.py check` names it.
 - At a due wake-up, before acting, write `dueHandled` with the card's exact `due` text, pinned with the card's
   version as `if_version` (the waiter prints it), like `seenAt`. Then:
   - `check`: run the check, report the result on the card and set its new state. A check the session cannot run
     becomes an `ask`.
-  - `ask`: open an item for the person with the options `Got it (I write what)`, `Not yet, ask again in N days`
-    and `Drop it`, and set the card to `you`. A "not yet" answer parks the card again with a new `due`.
+  - `ask`: open an item for the person with the options `Got it (I write what)`, `Not yet, park again until a
+    date` and `Drop it`, and set the card to `you`. A "not yet" answer parks the card again with a new `due`.
 - A card leaves a due wake-up in another state, or parked again with a new `due` in the future, never parked with
   the old one. `board.py check` names a parked card whose past `due` was handled but not replaced.
 

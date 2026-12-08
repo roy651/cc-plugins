@@ -973,8 +973,17 @@ console.log(JSON.stringify({
         page = PAGE.read_text()
         self.assertIn(".compactpop { display: none; position: absolute;", page)
         self.assertIn(".compact:hover .compactpop, .compact:focus-within .compactpop { display: block; }", page)
-        self.assertEqual(result["refused"], [["button", "small compactbtn warn", "Compact"], ["span", "compactnote", "No session is listening."]])
+        # A refused click: a short label, and the reason in the popup, never a line beside the button.
+        self.assertEqual(result["refused"], [["button", "small compactbtn warn", "Not listening"], ["span", "compactpop", "No session is listening."]])
         self.assertEqual(result["listeningAgain"], ["Compact"])
+        # One fixed width in every state: every state carries the class that sets it, and the width fits the longest label.
+        states = [result[name] for name in ["idle", "preparing", "ready", "hold"]] + [result["drawn"][0], result["drawnReady"][0], result["refused"][0]]
+        classes = [state[1] for state in states]
+        self.assertTrue(all("compactbtn" in cls.split() for cls in classes), classes)
+        self.assertIn("button.compactbtn { font-family: var(--mono); box-sizing: content-box; width: 20ch;", page)
+        labels = [state[0] for state in states[:4]] + [state[2] for state in states[4:]]
+        self.assertEqual(max(len(label) for label in labels), 20, labels)
+        self.assertNotIn("compactnote", page)
 
     def test_page_sticky_header_choice_and_scroll(self):
         script = self.meters_script() + """
@@ -999,6 +1008,184 @@ console.log(JSON.stringify({ first, off, on,
         self.assertIn("document.documentElement.style.scrollPaddingTop = height ? height + \"px\" : \"\";", page)
         self.assertIn("overflow-y: auto; }", page)
         self.assertNotIn("scrollIntoView", page)
+        # Under the Size zoom a scroll is in window pixels: the header's shift and the menu's room are converted.
+        self.assertIn("const shift = headerShift(headHeight, height, window.scrollY) * pageZoom();", page)
+        self.assertIn("(window.innerHeight - menu.getBoundingClientRect().top - 12) / pageZoom()", page)
+
+    def test_page_size_and_width_choices(self):
+        page = PAGE.read_text()
+        consts = [line for line in page.splitlines() if line.startswith("const SIZES")]
+        names = ["storedChoice", "keepChoice", "applySize", "applyWidth"]
+        script = "\n".join(consts) + "\n" + "\n".join(page_function(name, page) for name in names) + """
+const stored = {}; let refuse = false;
+globalThis.localStorage = {
+  getItem: (k) => { if (refuse) throw new Error("denied"); return k in stored ? stored[k] : null; },
+  setItem: (k, v) => { if (refuse) throw new Error("denied"); stored[k] = String(v); },
+};
+const props = {};
+globalThis.document = { documentElement: { style: { setProperty: (k, v) => { props[k] = v; } }, dataset: {} } };
+const read = () => [storedChoice("board-size", SIZES, "100"), storedChoice("board-width", WIDTHS, "wide")];
+const defaults = read();
+keepChoice("board-size", "125"); keepChoice("board-width", "full");
+const kept = [read(), Object.assign({}, stored)];
+stored["board-size"] = "130"; stored["board-width"] = "huge";
+const bad = read();
+refuse = true; const refused = read(); keepChoice("board-size", "150"); refuse = false;
+const zoom = ["125", "150", "100"].map(size => { applySize(size); return props["--page-zoom"]; });
+const width = ["narrow", "full", "wide"].map(choice => { applyWidth(choice); return document.documentElement.dataset.width || null; });
+console.log(JSON.stringify({ defaults, kept, bad, refused, storedAfterRefused: stored["board-size"], zoom, width }));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["defaults"], ["100", "wide"])
+        self.assertEqual(result["kept"], [["125", "full"], {"board-size": "125", "board-width": "full"}])
+        self.assertEqual(result["bad"], ["100", "wide"])
+        # A browser that refuses storage: the defaults, and a choice that is not kept, without an error.
+        self.assertEqual((result["refused"], result["storedAfterRefused"]), (["100", "wide"], "130"))
+        self.assertEqual(result["zoom"], ["1.25", "1.5", "1"])
+        self.assertEqual(result["width"], ["narrow", "full", None])
+        # The zoom on the root, the three widths, and both applied by a script that runs before the page's body.
+        self.assertIn(":root { zoom: var(--page-zoom, 1); }", page)
+        self.assertIn(".wrap { max-width: 1280px;", page)
+        self.assertIn(':root[data-width="narrow"] .wrap { max-width: 920px; }', page)
+        self.assertIn(':root[data-width="full"] .wrap { max-width: none; }', page)
+        self.assertLess(page.index('applySize(storedChoice("board-size", SIZES, "100"));'), page.index('<div class="wrap">'))
+        self.assertLess(page.index('applyWidth(storedChoice("board-width", WIDTHS, "wide"));'), page.index('<div class="wrap">'))
+        for size in ["100", "110", "125", "140", "150"]:
+            self.assertIn('data-size-choice="' + size + '">' + size + '%</button>', page)
+        for choice in ["Narrow", "Wide", "Full"]:
+            self.assertIn('data-width-choice="' + choice.lower() + '">' + choice + '</button>', page)
+
+    def header_script(self):
+        """The page's two header rows with the stand-in document grown by what they use: elements found by id and
+        moved between parents, a class list, storage, and the board state the need-you count reads."""
+        page = PAGE.read_text()
+        consts = [line for line in page.splitlines() if line.startswith("const FIT_STEPS")]
+        names = ["pad", "nextUtc", "untilUtc", "boardMeta", "boardTitle", "tick", "placeTools", "fitHeader", "facts", "renderBar", "waits", "setAlerts"]
+        return self.page_helpers(page) + """
+globalThis.window = globalThis;
+const nodes = {};
+document.getElementById = (id) => nodes[id] || (nodes[id] = new FakeNode("div"));
+document.querySelector = (selector) => selector === "header.top" ? document.getElementById("top") : null;
+document.createTextNode = (text) => String(text);
+const detach = (n) => { if (n.parent) n.parent.children.splice(n.parent.children.indexOf(n), 1); };
+const plainAppend = FakeNode.prototype.append;
+FakeNode.prototype.append = function (...n) { for (const c of n) if (c instanceof FakeNode && c.tag !== "#fragment") detach(c); plainAppend.apply(this, n); };
+FakeNode.prototype.insertBefore = function (n, ref) { detach(n); n.parent = this; this.children.splice(this.children.indexOf(ref), 0, n); };
+FakeNode.prototype.replaceChildren = function (...n) { this.children = []; this.append(...n); };
+Object.defineProperty(FakeNode.prototype, "parentElement", { get() { return this.parent || null; } });
+Object.defineProperty(FakeNode.prototype, "classList", { get() {
+  const n = this, list = () => n.className.split(" ").filter(Boolean);
+  return { add: (c) => { if (!list().includes(c)) n.className = list().concat(c).join(" "); }, remove: (...cs) => { n.className = list().filter(c => !cs.includes(c)).join(" "); }, contains: (c) => list().includes(c) };
+} });
+globalThis.getComputedStyle = () => ({ fontSize: "22px" });
+const stored = {};
+globalThis.localStorage = { getItem: (k) => k in stored ? stored[k] : null, setItem: (k, v) => { stored[k] = String(v); } };
+const state = { meta: [], items: [], reads: [], streams: [] };
+const editing = new Set();
+let listening = { sessions: [], home: "home" };
+function drawMeters() {}
+const alerts = { on: false, known: null, ctx: null };
+let armed = 0, chimed = 0;
+function armSound() { armed++; }
+function chime() { chimed++; }
+// The header as the page builds it: the title row's right part holds the clock, the meters, the tools and the cog.
+const headRight = document.getElementById("headRight"), menuWrap = document.getElementById("menuWrap"), tools = document.getElementById("tools"), bar = document.getElementById("bar");
+headRight.append(document.getElementById("clock"), document.getElementById("meters"), tools, menuWrap);
+bar.append(document.getElementById("counts")); bar.hidden = true;
+const top = document.getElementById("top"), title = document.getElementById("boardTitle");
+""" + "\n".join(consts) + "\n" + "\n".join(page_function(name, page) for name in names) + "\n"
+
+    def test_page_header_rows_chip_and_alerts(self):
+        script = self.header_script() + """
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+applyZone("UTC");
+const rows = () => ({
+  tools: tools.parentElement === bar ? "second row" : tools.parentElement === headRight ? "title row" : "lost",
+  beforeCog: headRight.children.indexOf(menuWrap) - headRight.children.indexOf(tools),
+  secondRowHidden: bar.hidden,
+  clock: nodes.clock.children.map(textOf),
+  counts: nodes.counts.children.map(c => [textOf(c), c.title]),
+});
+tick(); const noCountdowns = rows();
+state.meta = [{ id: "board", clocks: [{ label: "daily update", utcHour: 20 }, { label: "smoke", utcHour: 22 }] }];
+tick(); const countdowns = rows();
+tick(); const again = rows();
+applyZone("Asia/Jerusalem"); tick(); const zoned = rows().counts.map(c => c[1]); applyZone("UTC");
+state.meta = []; tick(); const removed = rows();
+
+top.scrollWidth = top.clientWidth = 1000; title.scrollWidth = title.clientWidth = 200;
+const chip = () => [nodes.needChip.hidden, textOf(nodes.needChip), document.title, textOf(nodes.boardTitle), nodes.boardTitle.title];
+state.streams = [{ id: "a" }, { id: "b" }, { id: "old", archived: true }];
+renderBar(); const zero = chip();
+state.items = [{ id: "i1", stream: "a", status: "open" }];
+renderBar(); const one = chip();
+state.items.push({ id: "i2", stream: "b", status: "open" }, { id: "i3", stream: "old", status: "open" }, { id: "i4", stream: "a", status: "open", askedBy: "you" }, { id: "i5", stream: "a", status: "answered" });
+state.meta = [{ id: "board", title: "Indigo Board" }];
+renderBar(); const two = chip();
+
+setAlerts(true); const on = [alerts.on, stored["board-alerts"], armed, chimed];
+setAlerts(false); const off = [alerts.on, stored["board-alerts"], armed, chimed];
+console.log(JSON.stringify({ noCountdowns, countdowns, again, zoned, removed, zero, one, two, on, off }));
+"""
+        result = self.run_page_code(script)
+        # No countdowns: one row, the icon buttons in the title row just left of the cog, the clock with the time only.
+        one_row = {"tools": "title row", "beforeCog": 1, "secondRowHidden": True, "clock": ["12:00 UTC"], "counts": []}
+        self.assertEqual(result["noCountdowns"], one_row)
+        self.assertEqual(result["removed"], one_row)
+        # Countdowns: drawn in the second row, which holds the icon buttons, and no longer in the clock.
+        for drawn in [result["countdowns"], result["again"]]:
+            self.assertEqual((drawn["tools"], drawn["secondRowHidden"], drawn["clock"]), ("second row", False, ["12:00 UTC"]))
+            self.assertEqual(len(drawn["counts"]), 2)
+            self.assertRegex(drawn["counts"][0][0], r"^daily update in \d+ h \d\d min$")
+            self.assertRegex(drawn["counts"][1][0], r"^smoke in \d+ h \d\d min$")
+        self.assertTrue(all(title.startswith("At ") for title in result["zoned"]), result["zoned"])
+        # The chip: hidden at 0; the open items of live cards that Claude asked, the same number as the tab's title.
+        self.assertEqual(result["zero"], [True, "0 need you", "River Board", "River Board", "River Board"])
+        self.assertEqual(result["one"], [False, "1 needs you", "(1) River Board", "River Board", "River Board"])
+        self.assertEqual(result["two"], [False, "2 need you", "(2) Indigo Board", "Indigo Board", "Indigo Board"])
+        # Alerts in the cog keeps its stored key and its behaviour: on chimes once and arms the sound.
+        self.assertEqual(result["on"], [True, "1", 1, 1])
+        self.assertEqual(result["off"], [False, "0", 1, 1])
+        page = PAGE.read_text()
+        menu = page[page.index('<div class="menu" id="menu"'):page.index('<div class="hint" id="menuHint">')]
+        self.assertIn('<label class="check"><input type="checkbox" id="alertsShow"> Alerts</label>', menu)
+        self.assertIn('alerts.on = localStorage.getItem("board-alerts") === "1";', page)
+        self.assertIn("alertsShow.checked = alerts.on;", page)
+        for gone in ['id="alerts"', 'id="tally"', "header.top.counting"]:
+            self.assertNotIn(gone, page)
+        # Three icon buttons with a hover text and an accessible name, each an inline 16px SVG.
+        for button_id, name in [("newStream", "New work stream"), ("collapseAll", "Collapse all"), ("expandAll", "Expand all")]:
+            self.assertIn('<button class="iconbtn" id="' + button_id + '" title="' + name + '" aria-label="' + name + '"><svg viewBox="0 0 24 24"', page)
+        self.assertIn(".iconbtn svg { width: 16px; height: 16px; }", page)
+
+    def test_page_title_row_never_wraps(self):
+        script = self.header_script() + """
+// A title row 1000 px wide. The listening hint takes 260 px, the meter labels 120, the clock 80, the rest of the row
+// `rest`. The title shows `room` px plus whatever the hidden parts free, at most its full 400 px.
+const freed = () => (top.classList.contains("nohint") ? 260 : 0) + (top.classList.contains("noml") ? 120 : 0) + (top.classList.contains("noclock") ? 80 : 0);
+let rest = 0, room = 0;
+top.clientWidth = 1000;
+Object.defineProperty(top, "scrollWidth", { get: () => rest + 460 - freed() });
+title.scrollWidth = 400;
+Object.defineProperty(title, "clientWidth", { get: () => Math.min(400, room + freed()) });
+const fit = (r, t) => { rest = r; room = t; fitHeader(); return top.className; };
+console.log(JSON.stringify([fit(1100, 400), fit(1000, 400), fit(900, 400), fit(700, 400), fit(400, 400), fit(0, 100), fit(0, 200)]));
+"""
+        self.assertEqual(self.run_page_code(script), [
+            "nohint noml noclock wrapall",  # even without the clock it does not fit: the last resort, it wraps
+            "nohint noml noclock",
+            "nohint noml",
+            "nohint",
+            "",                             # a wider row takes every step back
+            "nohint",                       # the title cut to less than 8 em (176 px at 22 px) counts as not fitting
+            "",                             # cut, but 8 em or more of it shows
+        ])
+        page = PAGE.read_text()
+        self.assertIn("header.top { position: relative; display: flex; flex-wrap: nowrap;", page)
+        self.assertIn(".headright { display: flex; flex-wrap: nowrap;", page)
+        self.assertIn(".bar { display: flex; flex-wrap: nowrap;", page)
+        self.assertIn("white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", page[page.index("header.top h1 {"):])
+        self.assertIn("header.top.nohint #listening, header.top.noml .meter .ml, header.top.noclock .clock { display: none; }", page)
 
 
 class CliTest(BoardTest):

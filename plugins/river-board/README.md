@@ -20,7 +20,8 @@ stream to it. You answer on it, per item.
 - **Links and paths**: web addresses open in a new tab, and file paths show as chips with a "Copy path" button.
 - **Items that need you**: a decision with its options and Claude's recommendation, or an action with the exact
   command and a Copy button. Every item has a reply box and a Send button.
-- **A free text box on every card**, and a "New work stream" form to open a stream from the page.
+- **A free text box on every card**, and a "New work stream" form (the plus button in the header) to open a stream
+  from the page.
 - **Replies that wake the session**: while the header says "Claude is listening", a reply you send on the page
   wakes the session with nothing typed in the chat. A card owned by a second session says whether that session is
   listening.
@@ -33,25 +34,34 @@ stream to it. You answer on it, per item.
   `board.py check` names a card whose transcript ran 5 or more of Claude's lines past them.
 - **Cards in a steady order**: by state (your move, running, blocked, idle, parked, done), news first within a
   state, parked cards by due time. When the order changes while you read, the card you look at stays in place.
-- **Alerts**: a chime when a new item needs you while the tab is not in front.
+- **Alerts**: a chime when a new item needs you while the tab is not in front ("Alerts" in the cog, per viewer).
 - **An archive** for finished streams, and **a log**: every card's transcript in one timeline, one short line each,
   folded until you open it, and off in the cog if you do not use it.
 - **A settings menu** (the cog in the header): change the title or the countdowns, choose whether Claude echoes
   each of your replies in the chat ("Echo my replies in the chat", off by default), and pick a light, dark or
   system theme for your own view.
+- **Size and width per viewer** in the cog: Size zooms the whole page to 100, 110, 125, 140 or 150 percent, and
+  Width sets the column to Narrow (920 px), Wide (1280 px, the default) or Full (the whole window).
+- **A header that keeps to one row**: the title (cut with an ellipsis on a short row, the full title on hover), a
+  chip with the number of items that need you, the clock, the meters and the cog. When the row is short, the
+  listening hint goes first, then the meter labels, then the clock; only when the meters, the Compact button and the
+  cog alone are too wide (a phone, a large Size) does it wrap. Countdowns, when set, take a second row, with three
+  icon buttons at its right: New work stream, Collapse all and Expand all. Without countdowns those buttons sit left
+  of the cog.
 - **Colour palettes**: Slate, Paper, Ocean or Contrast, each with a light and a dark set, chosen in the cog per viewer.
 - **A time zone per viewer** in the cog: UTC by default, this device's zone, or any name such as `Europe/Berlin`.
 - **Times in card text** written as `HH:MM UTC` show in your zone, with the written time on hover.
 - **Session meters** in the header: the session's context window, 5 hour quota (blue) and 7 day quota (pink), as your
   status line shows them, after you run one setup command once (see below). Until then the header says "Meters off"
   and its tooltip gives the command.
-- **A header that stays in view**: the title row down to the line with the collapse buttons stays at the top while
+- **A header that stays in view**: the title row, and the countdown row when there is one, stays at the top while
   you scroll ("Keep the header in view" in the cog, on by default, off on a narrow window).
 - **A Compact button** left of the context meter, yellow from 40 percent and red from 70: it asks Claude to save the
   project's state (handoff, memory, cards) first. It never types anything. When it shows "Ready: type /compact", a
   popup on the button says: In the terminal where this Claude session runs, type /compact and press Enter. "Hold: see
   note" means Claude found a gap, and the popup's note says which. Ready and Hold lapse back to "Compact" when the
-  context moves or a card changes. With no session listening it says so and asks nothing.
+  context moves or a card changes. With no session listening it shows "Not listening", the popup says why, and it
+  asks nothing. The button keeps one width whatever it shows.
 
 ## How it works
 
@@ -89,8 +99,8 @@ Then run `/reload-plugins` in an open session, or start a new one. The command i
   "read the board" in the chat.
 - `/board <text>` opens a new work stream with that text as its first note.
 - `/board title <name>` changes the board's title. A new board takes the project folder's name.
-- `/board countdowns daily update 20, smoke 22` shows up to four countdowns in the header, to those UTC hours. A
-  new board has none. The cog's "Countdowns" entry makes the same change from the page.
+- `/board countdowns daily update 20, smoke 22` shows up to four countdowns in the header's second row, to those
+  UTC hours. A new board has none. The cog's "Countdowns" entry makes the same change from the page.
 - `/board snapshot` writes `.claude/board/open.md` and `.claude/board/archived.md` for reading, and a full
   `.claude/board/snapshot.json` that `/board restore` can load. The data files stay the source of truth.
 - `/board restore <path to snapshot.json>` loads a snapshot into an empty board. It refuses a board that already

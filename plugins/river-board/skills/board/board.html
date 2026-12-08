@@ -89,24 +89,36 @@
   --ok: #82e6b0; --ok-soft: #0f2c1e; --warn: #ffcb70; --warn-soft: #33260a;
   --bad: #ffa59c; --bad-soft: #3a1512; --idle: #d0d0d0; --idle-soft: #222222; color-scheme: dark }
 
+/* Size, a viewer's choice in the settings menu: the whole page zooms as one, so every fixed pixel size follows. */
+:root { zoom: var(--page-zoom, 1); }
 body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; line-height: 1.5;
   padding-block: 20px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-.wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
-/* The title row: the title at the left, then the clock, the meters and the cog at the right. With countdowns the
-   clock line is too long for that row, so it takes a row of its own under it. */
-header.top { position: relative; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-bottom: 2px solid var(--fg); padding-bottom: 10px; }
-header.top h1 { font-size: 22px; font-weight: 600; margin: 0 auto 0 0; letter-spacing: -0.01em; }
-.headright { display: contents; }
-header.top.counting .clock { order: 1; flex-basis: 100%; }
-.cog { display: inline-flex; align-items: center; padding: 4px 6px; color: var(--muted); }
+/* Width, a viewer's choice in the settings menu: Wide by default, Narrow, or Full with no cap. */
+.wrap { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+:root[data-width="narrow"] .wrap { max-width: 920px; }
+:root[data-width="full"] .wrap { max-width: none; }
+/* The title row: the title, cut with an ellipsis when the row is short, the need-you chip, then the clock, the meters
+   and the cog at the right. It never wraps: when it does not fit, fitHeader() hides the listening hint, then the
+   meter labels, then the clock. Only when what stays is still too wide (a phone, a large Size) may it wrap. */
+header.top { position: relative; display: flex; flex-wrap: nowrap; gap: 8px 16px; align-items: center; border-bottom: 2px solid var(--fg); padding-bottom: 10px; }
+header.top h1 { font-size: 22px; font-weight: 600; margin: 0; letter-spacing: -0.01em; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.needchip { flex: none; font-family: var(--mono); font-size: 12px; padding: 1px 9px; border-radius: 10px; white-space: nowrap; background: var(--warn-soft); color: var(--warn); }
+.headright { display: flex; flex-wrap: nowrap; gap: 8px 16px; align-items: center; margin-left: auto; flex: none; }
+.headright > .hint { white-space: nowrap; }
+header.top.nohint #listening, header.top.noml .meter .ml, header.top.noclock .clock { display: none; }
+header.top.wrapall, header.top.wrapall .headright, header.top.wrapall .meters { flex-wrap: wrap; }
+header.top.wrapall .headright { flex: 0 1 auto; min-width: 0; }
+.cog, .iconbtn { display: inline-flex; align-items: center; padding: 4px 6px; color: var(--muted); }
 .cog svg { width: 18px; height: 18px; }
+.iconbtn svg { width: 16px; height: 16px; }
+.tools { display: flex; gap: 6px; flex: none; }
 .menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 10; width: 260px; max-width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 12px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12); overflow-y: auto; }
 /* .stack sets display, which would otherwise show the time zone name box while it is hidden. */
 #tzForm[hidden] { display: none; }
-.clock { display: flex; flex-wrap: wrap; gap: 4px 18px; font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.clock b { color: var(--fg); font-weight: 500; }
+.clock { display: flex; flex-wrap: nowrap; gap: 4px 18px; font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.clock b, .counts b { color: var(--fg); font-weight: 500; }
 /* The session's context window and quota use, as the status line shows them: a label, ten cells and the percent. */
-.meters { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.meters { display: flex; flex-wrap: nowrap; gap: 4px 12px; white-space: nowrap; align-items: center; font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .meter { display: inline-flex; align-items: center; gap: 5px; color: var(--mc); }
 .meter .ml { color: var(--muted); }
 .cells { display: inline-flex; gap: 1px; }
@@ -120,23 +132,25 @@ header.top.counting .clock { order: 1; flex-basis: 100%; }
 .meter.stale { --mc: var(--muted); }
 .metersoff { color: var(--muted); cursor: help; }
 /* The compact button, left of the context meter: neutral below 40 percent, warn from 40, bad from 70. */
-.compact { position: relative; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-/* The ready or hold explanation: a popup under the button, shown while it is hovered or has the keyboard focus. */
-.compactpop { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 11; width: max-content; max-width: min(320px, 80vw);
+.compact { position: relative; display: inline-flex; align-items: center; }
+/* The ready, hold or not-listening explanation: a popup under the button, shown while it is hovered or has the
+   keyboard focus. 80vw is divided by the Size zoom, which would otherwise multiply it past the window's edge. */
+.compactpop { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 11; width: max-content; max-width: min(320px, calc(80vw / var(--page-zoom, 1)));
   padding: 8px 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
   font-family: var(--sans); font-size: 13px; line-height: 1.4; white-space: normal; }
 .compact:hover .compactpop, .compact:focus-within .compactpop { display: block; }
-button.compactbtn { font-family: var(--mono); }
-.compactnote { font-family: var(--sans); font-size: 13px; color: var(--fg); max-width: 60ch; }
+/* One fixed width, that of the longest label ("Ready: type /compact"), so a change of label moves nothing. */
+button.compactbtn { font-family: var(--mono); box-sizing: content-box; width: 20ch; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.compactbtn.warn { color: var(--warn); border-color: var(--warn); }
 button.compactbtn.bad { color: var(--bad); border-color: var(--bad); }
-/* The title row down to the line with the collapse buttons. With "Keep the header in view" (sticky) it stays at the
+/* The title row and, with countdowns, the second row. With "Keep the header in view" (sticky) it stays at the
    top while the page scrolls, opaque and above the cards. The negative margin keeps the unscrolled layout as it is. */
 .pagehead { display: flex; flex-direction: column; gap: 24px; }
 .pagehead.sticky { position: sticky; top: 0; z-index: 5; background: var(--bg); padding-block: 8px; margin-top: -8px; }
-.bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; }
-.tally { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; }
-.tally b { font-family: var(--mono); font-weight: 500; }
+/* The second row: the countdowns at the left, cut when too long, and the three icon buttons at the right. */
+.bar { display: flex; flex-wrap: nowrap; gap: 10px 16px; align-items: center; justify-content: space-between; }
+.counts { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.counts > span + span { margin-left: 18px; }
 .hint { font-size: 13px; color: var(--muted); }
 h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
 section { min-width: 0; }
@@ -269,16 +283,39 @@ a { color: var(--accent); overflow-wrap: anywhere; }
 .flash { animation: flash 1.8s ease-out; }
 @media (max-width: 520px) { .pagehead.sticky { position: static; } .menu { left: 0; width: auto; } .meter .ml { display: none; } .kv { grid-template-columns: 1fr; } .stream-head { grid-template-columns: auto 1fr; } .badges { grid-column: 1 / -1; justify-content: flex-start; } }
 </style>
+<script>
+// Size and width, this viewer's own choices kept in this browser, applied here before the page is first drawn. Size
+// sets the zoom the :root rule reads. Width puts data-width on the root, none for Wide. An unknown stored value, or a
+// browser that refuses storage, gives the default.
+const SIZES = ["100", "110", "125", "140", "150"], WIDTHS = ["narrow", "wide", "full"];
+function storedChoice(key, allowed, fallback) {
+  try { const value = localStorage.getItem(key); return allowed.includes(value) ? value : fallback; } catch (e) { return fallback; }
+}
+function keepChoice(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+function applySize(size) { document.documentElement.style.setProperty("--page-zoom", String(Number(size) / 100)); }
+function applyWidth(width) {
+  if (width === "wide") delete document.documentElement.dataset.width;
+  else document.documentElement.dataset.width = width;
+}
+applySize(storedChoice("board-size", SIZES, "100"));
+applyWidth(storedChoice("board-width", WIDTHS, "wide"));
+</script>
 
 <div class="wrap">
   <div class="pagehead sticky" id="pageHead">
   <header class="top">
     <h1 id="boardTitle">River Board</h1>
-    <div class="headright">
+    <span class="needchip" id="needChip" hidden></span>
+    <div class="headright" id="headRight">
       <span class="hint" id="listening"></span>
       <div class="clock" id="clock"></div>
       <div class="meters" id="meters"></div>
-      <div class="menuwrap">
+      <div class="tools" id="tools">
+        <button class="iconbtn" id="newStream" title="New work stream" aria-label="New work stream"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button class="iconbtn" id="collapseAll" title="Collapse all" aria-label="Collapse all"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg></button>
+        <button class="iconbtn" id="expandAll" title="Expand all" aria-label="Expand all"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg></button>
+      </div>
+      <div class="menuwrap" id="menuWrap">
         <button class="cog" id="cog" aria-label="Board settings" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
         <div class="menu" id="menu" hidden>
           <button id="titleOpen">Change title</button>
@@ -296,6 +333,10 @@ a { color: var(--accent); overflow-wrap: anywhere; }
           <div class="opts" id="themeOpts"><button class="opt" data-theme-choice="light">Light</button><button class="opt" data-theme-choice="dark">Dark</button><button class="opt" data-theme-choice="system">System</button></div>
           <div class="sub">Colours</div>
           <div class="opts" id="paletteOpts"><button class="opt" data-palette-choice="slate">Slate</button><button class="opt" data-palette-choice="paper">Paper</button><button class="opt" data-palette-choice="ocean">Ocean</button><button class="opt" data-palette-choice="contrast">Contrast</button></div>
+          <div class="sub">Size</div>
+          <div class="opts" id="sizeOpts"><button class="opt" data-size-choice="100">100%</button><button class="opt" data-size-choice="110">110%</button><button class="opt" data-size-choice="125">125%</button><button class="opt" data-size-choice="140">140%</button><button class="opt" data-size-choice="150">150%</button></div>
+          <div class="sub">Width</div>
+          <div class="opts" id="widthOpts"><button class="opt" data-width-choice="narrow">Narrow</button><button class="opt" data-width-choice="wide">Wide</button><button class="opt" data-width-choice="full">Full</button></div>
           <label class="sub" for="tzSelect">Time zone</label>
           <select class="line" id="tzSelect"><option value="UTC">UTC</option><option value="device" id="tzDevice">This device</option><option value="other">Other</option></select>
           <form class="stack" id="tzForm" hidden>
@@ -305,6 +346,7 @@ a { color: var(--accent); overflow-wrap: anywhere; }
           </form>
           <label class="check"><input type="checkbox" id="logShow"> Show the log</label>
           <label class="check"><input type="checkbox" id="stickyShow"> Keep the header in view</label>
+          <label class="check"><input type="checkbox" id="alertsShow"> Alerts</label>
           <label class="check"><input type="checkbox" id="echoReplies"> Echo my replies in the chat</label>
           <div class="hint" id="metersHint" hidden></div>
           <div class="hint" id="menuHint"></div>
@@ -312,9 +354,8 @@ a { color: var(--accent); overflow-wrap: anywhere; }
       </div>
     </div>
   </header>
-  <div class="bar">
-    <div class="tally" id="tally"></div>
-    <div class="row"><button class="small" id="newStream">New work stream</button><button class="small" id="alerts">Alerts: off</button><button class="small" id="collapseAll">Collapse all</button><button class="small" id="expandAll">Expand all</button></div>
+  <div class="bar" id="bar" hidden>
+    <div class="counts" id="counts"></div>
   </div>
   </div>
   <div class="err" id="err" hidden></div>
@@ -466,16 +507,37 @@ function boardMeta() { return (state.meta || []).find(m => m.id === "board") || 
 function boardTitle() { return String(boardMeta().title || "River Board"); }
 function tick() {
   const now = Date.now(); const c = document.getElementById("clock"); c.replaceChildren();
-  const add = (label, value) => { const s = el("span", null, label + " "); s.append(el("b", null, value)); c.append(s); return s; };
   const time = el("span"); time.append(el("b", null, showTime(now, "time")), document.createTextNode(" " + zoneLabel(now))); c.append(time);
-  // Optional countdowns to daily events, set by Claude in the document meta/board: clocks: [{label, utcHour}].
-  // The time left is the same in every zone. Outside UTC the tooltip gives the target time in the chosen zone.
+  // Optional countdowns to daily events, set by Claude in the document meta/board: clocks: [{label, utcHour}], drawn
+  // in the header's second row. The time left is the same in every zone. Outside UTC the tooltip gives the target
+  // time in the chosen zone.
+  const counts = document.getElementById("counts"); counts.replaceChildren();
   for (const k of (boardMeta().clocks || []).slice(0, 4)) if (k && typeof k.utcHour === "number") {
-    const span = add(String(k.label || "") + " in", untilUtc(k.utcHour));
+    const span = el("span", null, String(k.label || "") + " in "); span.append(el("b", null, untilUtc(k.utcHour))); counts.append(span);
     if (zone !== "UTC") { const target = nextUtc(k.utcHour).getTime(); span.title = "At " + showTime(target, "time") + " " + zoneLabel(target); }
   }
-  document.querySelector("header.top").classList.toggle("counting", c.children.length > 1);
+  placeTools(counts.children.length > 0);
   drawMeters();
+}
+// With countdowns the header has a second row, the countdowns at its left and the three icon buttons at its right.
+// Without them the second row is gone and the buttons sit in the title row, left of the cog. A button is moved only
+// when its place changes, so a button with the focus keeps it.
+function placeTools(counting) {
+  const tools = document.getElementById("tools"), bar = document.getElementById("bar"), headRight = document.getElementById("headRight");
+  if (counting && tools.parentElement !== bar) bar.append(tools);
+  if (!counting && tools.parentElement !== headRight) headRight.insertBefore(tools, document.getElementById("menuWrap"));
+  bar.hidden = !counting;
+}
+// The title row never wraps. When it does not fit, these classes go on one by one until it does: the listening hint
+// goes, then the meter labels, then the clock. The row fits when nothing spills over its edge and the title, when it
+// is cut, still shows 8 em. Both are measured in the page's own pixels, so the Size zoom changes nothing here. Only
+// when the meters, the compact button and the cog alone are too wide may the row wrap.
+const FIT_STEPS = ["nohint", "noml", "noclock", "wrapall"];
+function fitHeader() {
+  const top = document.querySelector("header.top"), title = document.getElementById("boardTitle");
+  const fits = () => top.scrollWidth <= top.clientWidth && (title.scrollWidth <= title.clientWidth || title.clientWidth >= 8 * parseFloat(getComputedStyle(title).fontSize));
+  top.classList.remove(...FIT_STEPS);
+  for (const step of FIT_STEPS) { if (fits()) return; top.classList.add(step); }
 }
 // The meters, read from the board's server (/api/meters) at load and every 30 seconds: {ctx, h5, h5reset, d7, at,
 // ctxAt, ctxSession, source}, which the person's status line feeds once they ran `board.py meters-setup`, or {} when
@@ -543,13 +605,14 @@ async function requestCompact(button) {
 function compactButton(ctx) {
   if (waits(listening.home)) compactRefused = false;
   const view = compactView((state.meta || []).find(m => m.id === "compact"), ctx, Date.now(), state.streams);
+  // A refused click shows a short label, and the reason in the popup, so the title row keeps its width.
+  if (compactRefused) Object.assign(view, { label: "Not listening", popup: NOBODY_LISTENS });
   const box = el("span", "compact");
   const b = el("button", view.cls, view.label); b.title = view.title; b.disabled = view.disabled;
   // Only the home session handles a request, so a click while its waiter is not connected is refused.
   b.addEventListener("click", () => { if (!waits(listening.home)) { compactRefused = true; drawMeters(); return; } requestCompact(b); });
   box.append(b);
   if (view.popup) box.append(el("span", "compactpop", view.popup));
-  if (compactRefused) box.append(el("span", "compactnote", NOBODY_LISTENS));
   return box;
 }
 
@@ -1122,17 +1185,17 @@ function renderStream(s) {
   return card;
 }
 
+// The title row: the title, with its full text as the tooltip since a short row cuts it, and the chip with the number
+// of items that need the person, which the browser tab's title shows too. The chip is hidden at 0.
 function renderBar() {
-  const all = state.streams.filter(s => !s.archived).map(s => facts(s));
-  const need = all.reduce((n, f) => n + f.open.length, 0);
-  const sent = state.items.filter(i => i.status === "answered" && !editing.has(i.id)).length;
-  const unread = all.filter(f => f.unread).length;
-  const t = document.getElementById("tally"); t.replaceChildren();
-  const add = (n, label) => { const s = el("span"); s.append(el("b", null, n), document.createTextNode(" " + label)); t.append(s); };
-  add(need, need === 1 ? "item needs you" : "items need you"); add(unread, unread === 1 ? "stream has news" : "streams have news"); add(sent, "sent, waiting for Claude");
+  const need = state.streams.filter(s => !s.archived).reduce((n, s) => n + facts(s).open.length, 0);
+  const chip = document.getElementById("needChip");
+  chip.hidden = !need; chip.textContent = need + (need === 1 ? " needs you" : " need you");
   try { document.title = (need ? "(" + need + ") " : "") + boardTitle(); } catch (e) {}
-  document.getElementById("boardTitle").textContent = boardTitle();
+  const title = document.getElementById("boardTitle");
+  title.textContent = boardTitle(); title.title = boardTitle();
   document.getElementById("listening").textContent = waits(listening.home) ? "Claude is listening" : "Claude reads replies at its next turn";
+  fitHeader();
 }
 
 // The card to keep in place: the card that holds the focus, else the card the person just clicked, else the first
@@ -1243,16 +1306,17 @@ function noticeNew() {
   }
   alerts.known = new Set(open.map(i => i.id));
 }
-function showAlerts() { document.getElementById("alerts").textContent = "Alerts: " + (alerts.on ? "on" : "off"); }
-showAlerts();
-document.getElementById("alerts").addEventListener("click", () => {
-  alerts.on = !alerts.on; try { localStorage.setItem("board-alerts", alerts.on ? "1" : "0"); } catch (e) {}
+// "Alerts" in the settings menu, per viewer. Turning it on plays the chime once and asks for the notification permission.
+function setAlerts(on) {
+  alerts.on = on; try { localStorage.setItem("board-alerts", alerts.on ? "1" : "0"); } catch (e) {}
   if (alerts.on) {
     armSound(); chime();
     try { if (window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {}); } catch (e) {}
   }
-  showAlerts();
-});
+}
+const alertsShow = document.getElementById("alertsShow");
+alertsShow.checked = alerts.on;
+alertsShow.addEventListener("change", () => setAlerts(alertsShow.checked));
 document.addEventListener("click", () => { if (alerts.on) armSound(); });
 
 // Settings menu. "Change title" and "Countdowns" write meta/board from the page, each with a log line, and "Echo my
@@ -1265,8 +1329,9 @@ const echoBox = document.getElementById("echoReplies");
 function showMenu(open) {
   menu.hidden = !open; cog.setAttribute("aria-expanded", String(open));
   // The menu ends at the window's bottom edge and scrolls itself, so all of it is reachable on a short window, also
-  // under the sticky header.
-  if (open) menu.style.maxHeight = Math.max(160, window.innerHeight - menu.getBoundingClientRect().top - 12) + "px";
+  // under the sticky header. The room is measured in window pixels and the height is set in the page's own, which
+  // the Size zoom scales.
+  if (open) menu.style.maxHeight = Math.max(160, (window.innerHeight - menu.getBoundingClientRect().top - 12) / pageZoom()) + "px";
   if (!open) { titleForm.hidden = true; clocksForm.hidden = true; }
   // A closed menu forgets a time zone name that was typed but not applied.
   if (!open) { menuHint.textContent = ""; showTzChoice(); }
@@ -1369,6 +1434,25 @@ document.getElementById("paletteOpts").addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-palette-choice]"); if (!b) return;
   paletteChoice = b.dataset.paletteChoice; applyPalette(paletteChoice);
   try { localStorage.setItem("board-palette", paletteChoice); } catch (e) {}
+});
+
+// Size and Width: applied before the page is drawn, by the script under the styles. The menu marks the choice and
+// keeps a new one. The title row fits itself at once, and then the open menu takes its height again, since the zoom
+// or the header's height changed.
+function markChoice(name, value) {
+  for (const b of document.querySelectorAll("[data-" + name + "-choice]")) b.setAttribute("aria-pressed", String(b.getAttribute("data-" + name + "-choice") === value));
+}
+markChoice("size", storedChoice("board-size", SIZES, "100"));
+markChoice("width", storedChoice("board-width", WIDTHS, "wide"));
+document.getElementById("sizeOpts").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-size-choice]"); if (!b) return;
+  const size = b.dataset.sizeChoice;
+  applySize(size); keepChoice("board-size", size); markChoice("size", size); fitHeader(); showMenu(true);
+});
+document.getElementById("widthOpts").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-width-choice]"); if (!b) return;
+  const width = b.dataset.widthChoice;
+  applyWidth(width); keepChoice("board-width", width); markChoice("width", width); fitHeader(); showMenu(true);
 });
 
 // Time zone: UTC, this device's zone, or any IANA name typed under Other. A choice applies at once and is kept per
@@ -1522,15 +1606,17 @@ stickyShow.addEventListener("change", () => {
   followHeader();
 });
 // While the header is sticky, the page's scroll-padding-top is its height, so the browser's own scrolls to an
-// element stop below it. When its height changes while it stays sticky (the compact note comes or goes, the window is
+// element stop below it. When its height changes while it stays sticky (the countdown row comes or goes, the window is
 // resized), the cards below it move by the change in the page, so the scroll position moves with them in the same
-// frame and the cards stay where they were in the window.
+// frame and the cards stay where they were in the window. offsetHeight and the scroll padding are in the page's own
+// pixels; a scroll is in window pixels, which the Size zoom scales.
 let headHeight = 0;
 function headerShift(oldHeight, newHeight, scrollY) { return oldHeight && newHeight && scrollY > 0 ? newHeight - oldHeight : 0; }
+function pageZoom() { return Number(getComputedStyle(document.documentElement).zoom) || 1; }
 function followHeader() {
   const head = document.getElementById("pageHead");
   const height = getComputedStyle(head).position === "sticky" ? head.offsetHeight : 0;
-  const shift = headerShift(headHeight, height, window.scrollY);
+  const shift = headerShift(headHeight, height, window.scrollY) * pageZoom();
   if (shift) window.scrollBy(0, shift);
   headHeight = height;
   document.documentElement.style.scrollPaddingTop = height ? height + "px" : "";
@@ -1538,6 +1624,9 @@ function followHeader() {
 if (window.ResizeObserver) new ResizeObserver(followHeader).observe(document.getElementById("pageHead"));
 window.addEventListener("resize", followHeader);
 followHeader();
+// The title row fits itself again whenever its width or what it holds changes size: a window resize, a Size or Width
+// choice, a meters redraw, a compact label, the fonts arriving.
+if (window.ResizeObserver) { const fit = new ResizeObserver(fitHeader); for (const id of ["boardTitle", "headRight"]) fit.observe(document.getElementById(id)); fit.observe(document.querySelector("header.top")); }
 
 // The next card number: one more than the counter meta/board.lastNo. The counter is written before the card, so a
 // failure in between wastes a number and never gives one twice. The counter write is pinned to the version read, so

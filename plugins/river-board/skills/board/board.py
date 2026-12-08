@@ -13,8 +13,10 @@ Usage: python3 board.py [--project <folder>] <command> ...
                                 an update merges nested objects; --if-version refuses the write when the document moved on
   batch <writes.json>           a list of {"op": "set" | "update" | "delete", "collection", "doc_id", "data" or
                                 "file_path", "if_version"}, written all or nothing
-  wait --session <name>         ends when a reply waits on a card that session owns, and prints the replies
-  status [--session <name>]     open and answered items per owned card, stale cards, cards without a number
+  wait --session <name>         ends when a reply waits or a parked card falls due on a card that session owns, and
+                                prints them
+  status [--session <name>]     open and answered items per owned card, parked cards with their due time, stale
+                                cards, cards without a number
   new-card <id> <title> [--owner <name>]
                                 makes a card with the next card number
   check [--session <name>]      the checks of the skill's "Before a report" that need no judgement
@@ -31,6 +33,7 @@ import http.client
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -39,10 +42,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 import snapshot
-from board_server import plugin_version
+from board_server import parkable, plugin_version
 
 HERE = Path(__file__).resolve().parent
 STREAM_TIMEOUT = 30       # seconds without a line from the server, pings included, before the waiter reconnects
+DUE_MARGIN = 0.1          # seconds the waiter reads past a due time, so the card counts as due when the read ends
 NAME_TAKEN_SECONDS = 15   # a dead session's waiter holds its name until the server's next ping, up to 10 s
 STOP_SECONDS = 5
 STALE_AFTER = timedelta(hours=24)
@@ -199,6 +203,18 @@ def unseen(item):
     return seen is None or (replied is not None and replied > seen)
 
 
+def waits_for_due(card):
+    """A parked card in play with a due time the session has not handled yet: at the wake-up it writes the due text it
+    handles as dueHandled."""
+    if card.get("state") != "parked" or card.get("archived"):
+        return False
+    return parse_time(card.get("due")) is not None and card.get("dueHandled") != card.get("due")
+
+
+def is_overdue(card, now):
+    return waits_for_due(card) and parse_time(card["due"]) <= now
+
+
 def has_number(card):
     return isinstance(card.get("no"), int) and not isinstance(card.get("no"), bool)
 
@@ -275,15 +291,39 @@ def waiting_replies(board, session, home):
     return sorted(found, key=lambda pair: str(pair[1].get("repliedAt") or ""))
 
 
+def due_cards(board, session, home, now):
+    found = [card for card in board["streams"] if owns(card, session, home) and is_overdue(card, now)]
+    return sorted(found, key=lambda card: parse_time(card["due"]))
+
+
+def read_timeout(board, session, home):
+    """How long the next read of the stream may wait: STREAM_TIMEOUT, or less when a parked card falls due sooner."""
+    now = utc_now()
+    coming = [parse_time(card["due"]) for card in board.get("streams", []) if owns(card, session, home) and waits_for_due(card) and parse_time(card["due"]) > now]
+    if not coming:
+        return STREAM_TIMEOUT
+    return min(STREAM_TIMEOUT, (min(coming) - now).total_seconds() + DUE_MARGIN)
+
+
+def wake_reasons(board, session, home, versions):
+    """(board, replies, due cards, versions) when a reply waits or a parked card is due, else None."""
+    if not all(collection in board for collection in ("meta", "streams", "items")):
+        return None
+    replies, due = waiting_replies(board, session, home), due_cards(board, session, home, utc_now())
+    return (board, replies, due, versions) if replies or due else None
+
+
 class NameTaken(Exception):
     """The server refused the stream: a waiter under the same session name already listens."""
 
 
 def wait_once(server, session, home, processes):
-    """Follows the event stream. Returns (board, replies, item versions) when replies wait, or None when the session
-    is gone."""
+    """Follows the event stream. Returns (board, replies, due cards, versions per collection) when replies wait or a
+    parked card falls due, or None when the session is gone. Each read is bounded by the next due time, so a card
+    falls due with no event from the server."""
     connection = http.client.HTTPConnection("127.0.0.1", server["port"], timeout=STREAM_TIMEOUT)
     connection.request("GET", "/events?role=waiter&session=" + quote(session, safe="") + "&token=" + quote(server["token"], safe=""))
+    sock = connection.sock  # the response reads through this socket, so its timeout bounds each read
     response = connection.getresponse()
     if response.status == 409:
         connection.close()
@@ -291,18 +331,25 @@ def wait_once(server, session, home, processes):
     if response.status != 200:
         raise ConnectionError("the board server refused the stream: " + str(response.status))
     board, versions = {}, {}
+    events = stream_events(response)
     try:
-        for name, payload in stream_events(response):
+        while True:
+            sock.settimeout(read_timeout(board, session, home))
+            try:
+                name, payload = next(events)
+            except (TimeoutError, socket.timeout):  # one class from Python 3.10, two before
+                woken = wake_reasons(board, session, home, versions)
+                if woken:
+                    return woken
+                raise  # no line within STREAM_TIMEOUT: the caller reconnects
             if not alive(processes):
                 return None
             if name == "docs":
                 board[payload["collection"]] = [dict(doc["data"], id=doc["id"]) for doc in payload["docs"]]
-                if payload["collection"] == "items":
-                    versions = {doc["id"]: doc["version"] for doc in payload["docs"]}
-            if all(collection in board for collection in ("meta", "streams", "items")):
-                replies = waiting_replies(board, session, home)
-                if replies:
-                    return board, replies, versions
+                versions[payload["collection"]] = {doc["id"]: doc["version"] for doc in payload["docs"]}
+            woken = wake_reasons(board, session, home, versions)
+            if woken:
+                return woken
     finally:
         connection.close()
 
@@ -335,18 +382,27 @@ def wait(project, session):
         if result is None:
             print("The session that started this waiter is gone. Nothing to read.")
             sys.exit(2)
-        board, replies, versions = result
-        print_replies(meta_board(board), replies, versions)
+        board, replies, due, versions = result
+        print_wake(meta_board(board), replies, due, versions)
         return
 
 
-def print_replies(meta, replies, versions):
+def print_wake(meta, replies, due, versions):
     echo = "on" if meta.get("echoReplies") is True else "off"
-    print(str(len(replies)) + (" reply waits" if len(replies) == 1 else " replies wait") + ". echoReplies: " + echo + ".")
+    counts = []
+    if replies:
+        counts.append(str(len(replies)) + (" reply waits." if len(replies) == 1 else " replies wait."))
+    if due:
+        counts.append(str(len(due)) + (" parked card is due." if len(due) == 1 else " parked cards are due."))
+    print(" ".join(counts) + " echoReplies: " + echo + ".")
     for card, item in replies:
         fields = {"card": card_name(card), "stream": card["id"], "item": item["id"], "kind": item.get("kind"),
                   "askedBy": item.get("askedBy"), "title": item.get("title"), "choice": item.get("choice"),
-                  "reply": item.get("reply"), "repliedAt": item.get("repliedAt"), "version": versions.get(item["id"])}
+                  "reply": item.get("reply"), "repliedAt": item.get("repliedAt"), "version": versions["items"].get(item["id"])}
+        print(json.dumps(fields, ensure_ascii=False))
+    for card in due:
+        fields = {"card": card_name(card), "stream": card["id"], "waitingOn": card.get("waitingOn"), "due": card.get("due"),
+                  "atDue": card.get("atDue"), "version": versions["streams"].get(card["id"])}
         print(json.dumps(fields, ensure_ascii=False))
 
 
@@ -370,12 +426,15 @@ def status(board, session, home):
         open_items = [i for i in mine if i.get("status") == "open" and i.get("askedBy") != "you"]
         answered = [i for i in mine if i.get("status") == "answered"]
         stale = is_stale(card, now)
-        if not (open_items or answered or stale):
+        parked = card.get("state") == "parked"
+        if not (open_items or answered or stale or parked):
             continue
         line = card_name(card) + ": " + str(card.get("state") or "no state") + ", " + str(len(open_items)) + " open, " + str(len(answered)) + " answered"
         waiting = sum(1 for i in answered if unseen(i))
         if waiting:
             line += " (" + str(waiting) + " not read yet)"
+        if parked and parkable(card):
+            line += ", waiting on " + card["waitingOn"] + ", due " + card["due"] + (", OVERDUE" if is_overdue(card, now) else "")
         if stale:
             line += ", stale since " + str(card.get("updatedAt") or "no time")
         lines.append(line)
@@ -434,6 +493,13 @@ def check(board, session, home):
             findings.append(card_name(card) + " is done or archived but has " + str(len(pending)) + " open or answered items.")
         if card.get("state") == "you" and not any(i.get("status") == "open" for i in mine):
             findings.append(card_name(card) + " waits on the person but has no open item.")
+        if card.get("state") == "parked" and not card.get("archived"):
+            if not parkable(card):
+                findings.append(card_name(card) + " is parked without waitingOn, due (ISO UTC) and atDue (check or ask).")
+            elif is_overdue(card, now):
+                findings.append(card_name(card) + " is overdue since " + card["due"] + ", waiting on " + card["waitingOn"] + " (atDue " + card["atDue"] + "). Handle it first.")
+            elif card.get("dueHandled") == card["due"] and parse_time(card["due"]) <= now:
+                findings.append(card_name(card) + " was woken for its due time " + card["due"] + " but is still parked with it. Give it a new state or a new due.")
         if not card.get("archived") and block_lines(card.get("blocks")) > BLOCK_LINES_MAX:
             findings.append(card_name(card) + ": Updates and findings runs to about " + str(block_lines(card.get("blocks"))) + " lines. Compact it.")
         updated = parse_time(card.get("updatedAt"))
@@ -492,7 +558,8 @@ def restore(server, snapshot_path):
     if board["streams"] or board["items"]:
         sys.exit("Refusing to restore: the board is not empty (streams " + str(len(board["streams"])) + ", items " + str(len(board["items"])) + "). Restore only into a board that has no cards and no items.")
     writes = [{"op": "set", "collection": name, "doc_id": doc["id"], "data": doc["data"]} for name, docs in collections.items() for doc in docs]
-    write(server, writes)
+    # Marked as a restore, so the server keeps cards parked before parking needed its fields.
+    checked(*request(server, "POST", "/api/write", {"writes": writes, "restore": True}))
     for name in snapshot.COLLECTIONS:
         expected = len(collections.get(name, []))
         print(name + ": " + str(len(list_docs(server, name))) + " documents, snapshot " + str(expected))

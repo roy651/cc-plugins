@@ -19,12 +19,14 @@ import hmac
 import json
 import os
 import queue
+import re
 import secrets
 import signal
 import string
 import sys
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -35,6 +37,7 @@ PAGE = Path(__file__).with_name("board.html")
 PING_SECONDS = 10
 MAX_BODY = 20 * 1024 * 1024
 ID_LETTERS = string.ascii_lowercase + string.digits
+ISO_START = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
 
 # Put in front of board.html when it is served. It gives the page the same `window.claude.use("db")` it had on
 # claude.ai, over this server, plus `window.board.onListening` for the header's listening state.
@@ -134,6 +137,25 @@ def event_text(name, payload):
     return "event: " + name + "\ndata: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
 
 
+def iso_utc(text):
+    """An ISO time in UTC, such as 2026-12-09T08:00:00Z, as a datetime, or None. A time without a zone counts as UTC."""
+    if not isinstance(text, str) or not ISO_START.match(text):
+        return None
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.utcoffset() not in (None, timedelta(0)):
+        return None
+    return moment.replace(tzinfo=timezone.utc)
+
+
+def parkable(card):
+    """A parked card says what it waits on, when it is due, and what the session does then."""
+    waiting_on = card.get("waitingOn")
+    return isinstance(waiting_on, str) and waiting_on.strip() != "" and iso_utc(card.get("due")) is not None and card.get("atDue") in ("check", "ask")
+
+
 def plugin_version():
     """The plugin's version from .claude-plugin/plugin.json, two folders above this skill's folder, or None."""
     try:
@@ -172,9 +194,9 @@ class Store:
 
     # Writes. A batch is checked whole before anything is written, so it is applied all or nothing.
 
-    def write(self, writes):
+    def write(self, writes, restore=False):
         with self.lock:
-            planned = [self.plan(write) for write in writes]
+            planned = [self.plan(write, restore) for write in writes]
             named = [(collection, doc_id.lower()) for collection, doc_id, _ in planned]
             if len(named) != len(set(named)):
                 raise Refused(400, "a batch may name a document only once (ids that differ only in case count as one)")
@@ -190,8 +212,9 @@ class Store:
                 self.broadcast(event_text("docs", {"collection": collection, "docs": self.listing(collection)}))
         return [{"id": doc_id, "version": doc["version"] if doc else None} for _, doc_id, doc in planned]
 
-    def plan(self, write):
-        """The document one write leads to, or None for a delete. Refuses a bad write or a stale if_version."""
+    def plan(self, write, restore=False):
+        """The document one write leads to, or None for a delete. Refuses a bad write or a stale if_version. A restore
+        skips the parking check, since a snapshot keeps cards as they were saved."""
         op, collection = write.get("op"), write.get("collection")
         if collection not in COLLECTIONS:
             raise Refused(400, "unknown collection: " + str(collection))
@@ -217,6 +240,11 @@ class Store:
             data = merge(current["data"], data)
         elif op not in ("set", "add"):
             raise Refused(400, "unknown op: " + str(op))
+        # Only a write that sets the state to parked is checked, so the page's own writes and cards already parked
+        # keep working.
+        if collection == "streams" and not restore and write["data"].get("state") == "parked":
+            if not parkable(data) or iso_utc(data["due"]) <= datetime.now(timezone.utc):
+                raise Refused(400, collection + "/" + doc_id + ": a parked card needs waitingOn (what it waits on), due (an ISO UTC time in the future, such as 2026-12-09T08:00:00Z) and atDue (check or ask)")
         version = (current["version"] if current else 0) + 1
         return collection, doc_id, {"id": doc_id, "data": data, "version": version}
 
@@ -372,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
             writes = body.get("writes")
             if not isinstance(writes, list) or not all(isinstance(w, dict) for w in writes):
                 raise Refused(400, "writes must be a list of objects")
-            self.send_json(200, {"results": self.server.store.write(writes)})
+            self.send_json(200, {"results": self.server.store.write(writes, restore=body.get("restore") is True)})
         elif url.path == "/api/acquire":
             ttl = body.get("ttl_ms")
             if not isinstance(ttl, (int, float)):

@@ -24,6 +24,8 @@ stream to it. You answer on it, per item.
 - **Replies that wake the session**: while the header says "Claude is listening", a reply you send on the page
   wakes the session with nothing typed in the chat. A card owned by a second session says whether that session is
   listening.
+- **Parked cards with a due time**: a parked card shows under its title what it waits on and when it is due, in
+  your zone, and says when it is overdue. At the due time the session wakes by itself to run its check or ask you.
 - **Alerts**: a chime when a new item needs you while the tab is not in front.
 - **An archive** for finished streams, and **a log**: every card's transcript in one timeline, one short line each,
   folded until you open it, and off in the cog if you do not use it.
@@ -42,8 +44,8 @@ The page is served from your machine by a small server, one per project, on 127.
 transcript line is a file under `.claude/board/data/` in the project folder. The server is the only writer, so
 what you type and what Claude writes never overwrite each other. Claude reads and writes through `board.py`, a
 command line over the server. After `/board`, Claude runs `board.py wait` in the background: it ends, and wakes
-the session, when a reply waits on one of that session's cards. Each session waits under its own name: the server
-refuses a second waiter under a name that already listens.
+the session, when a reply waits or a parked card comes due on one of that session's cards. Each session waits
+under its own name: the server refuses a second waiter under a name that already listens.
 
 You never start or stop the server. `/board` starts it and opens the page once. It ends by itself after 30
 minutes with no page open and no waiter. A new server keeps the last one's address, so an open page reconnects by

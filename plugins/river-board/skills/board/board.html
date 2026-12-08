@@ -135,6 +135,7 @@ section { min-width: 0; }
 .wno:hover { color: var(--fg); border-color: var(--fg); }
 .stream-line { grid-column: 1 / -1; color: var(--muted); max-width: 80ch; }
 .stream-news { grid-column: 1 / -1; color: var(--accent); font-weight: 500; max-width: 80ch; }
+.stream-line.overdue { color: var(--warn); }
 .badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: baseline; }
 .pill { font-family: var(--mono); font-size: 12px; padding: 1px 9px; border-radius: 10px; white-space: nowrap; }
 .pill.running { background: var(--accent-soft); color: var(--accent); }
@@ -709,6 +710,31 @@ function facts(s) {
   return { mine, asked, open, sent, unread, readAt, rank: open.length ? 0 : unread ? 1 : 2 };
 }
 function rankOf(s) { return heldRead && heldRead.id === s.id ? heldRead.rank : facts(s).rank; }
+// Cards that need the person first, then cards with news, then the rest. Within a rank an overdue parked card goes
+// first, then the session's order.
+function streamOrder(a, b) {
+  const overdue = (s) => { const note = parkedNote(s); return note && note.overdue ? 0 : 1; };
+  return rankOf(a) - rankOf(b) || overdue(a) - overdue(b) || (a.order || 0) - (b.order || 0);
+}
+
+// A parked card says what it waits on and when it is due: `waitingOn`, `due` (ISO UTC) and `atDue`, written by the
+// session. Returns the line shown for it, with the due time in the chosen zone, and whether that time is past. A card
+// that is not parked, is archived, or lacks the fields, gives null.
+function parkedNote(s) {
+  if (s.state !== "parked" || s.archived || typeof s.waitingOn !== "string" || !s.waitingOn.trim() || !["check", "ask"].includes(s.atDue)) return null;
+  const due = logTime(s.due);
+  if (!isFinite(due)) return null;
+  const overdue = due <= Date.now();
+  const text = "Parked. Waiting on " + s.waitingOn + ". Due " + showTime(due, "day") + " " + showTime(due, "time") + " " + zoneLabel(due) + "." + (overdue ? " Overdue." : "");
+  return { text, overdue };
+}
+// The line goes under the title, on the collapsed and the open card, and the same text is the title's tooltip.
+function markParked(s, head, title) {
+  const note = parkedNote(s);
+  if (!note) return;
+  title.title = note.text;
+  head.append(el("span", "stream-line" + (note.overdue ? " overdue" : ""), note.text));
+}
 
 function updatesFace(s, f) {
   const face = el("div", "face");
@@ -858,6 +884,7 @@ function renderStream(s) {
   if (f.unread) badges.append(el("span", "pill new", "new"));
   badges.append(el("span", "stream-meta", stamp(s)));
   head.append(badges);
+  markParked(s, head, title);
   head.addEventListener("click", (ev) => { if (ev.target.closest(".wno")) return; expanded[s.id] = !isOpen; render(); });
   card.append(head);
   if (!isOpen) return card;
@@ -903,7 +930,7 @@ function render() {
   const sb = document.getElementById("streams");
   if (state.loaded < COLLECTIONS.length && !state.error) sb.replaceChildren(el("div", "empty", "Loading the board…"));
   else {
-    const sorted = state.streams.slice().sort((a, b) => rankOf(a) - rankOf(b) || (a.order || 0) - (b.order || 0));
+    const sorted = state.streams.slice().sort(streamOrder);
     const live = sorted.filter(x => !x.archived), old = sorted.filter(x => x.archived);
     sb.replaceChildren(...live.map(renderStream));
     document.getElementById("archiveSec").hidden = !old.length;

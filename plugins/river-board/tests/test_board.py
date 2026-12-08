@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -44,6 +45,15 @@ def page_function(name, html=None):
         index += 1
         if depth == 0:
             return html[start:index]
+
+
+def utc_in(seconds):
+    """An ISO UTC time this many seconds from now, with microseconds."""
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+
+def parked(title, due, **extra):
+    return dict({"title": title, "state": "parked", "waitingOn": "a run", "due": due, "atDue": "check"}, **extra)
 
 
 def wait_until(condition, seconds, step=0.1):
@@ -113,6 +123,10 @@ class BoardTest(unittest.TestCase):
 
     def write(self, *writes):
         return self.call("POST", "/api/write", {"writes": list(writes)})
+
+    def restore_write(self, *writes):
+        """A write marked as a restore, as board.py restore sends it: the server skips the parking check."""
+        return self.call("POST", "/api/write", {"writes": list(writes), "restore": True})
 
     def run_node(self, script, *args):
         """Runs a script under node with the stand-in this server serves, its fetch pointed at the server."""
@@ -308,6 +322,37 @@ class ServerTest(BoardTest):
         again_events, again = self.open_stream("waiter", "home")
         for connection in (other, nameless, page, again):
             connection.shutdown(socket.SHUT_RDWR)
+
+    def test_parking_needs_the_three_fields(self):
+        # A card parked before the fields existed, on disk when the server starts.
+        streams = self.project / ".claude/board/data/streams"
+        streams.mkdir(parents=True)
+        (streams / "old.json").write_text(json.dumps({"id": "old", "data": {"title": "Old", "state": "parked"}, "version": 1}))
+        self.start_server()
+        self.write({"op": "set", "collection": "streams", "doc_id": "s1", "data": {"no": 1, "title": "T", "state": "running"}})
+        fields = {"waitingOn": "Eyal's reply", "due": utc_in(3600), "atDue": "ask"}
+
+        status, answer = self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"state": "parked"}})
+        self.assertEqual(status, 400)
+        self.assertIn("a parked card needs waitingOn", answer["error"])
+        status, _ = self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"state": "parked", "waitingOn": "x"}},
+                               {"op": "set", "collection": "items", "doc_id": "i1", "data": {"stream": "s1"}})
+        self.assertEqual(status, 400)
+        for bad in [{"due": "tomorrow"}, {"due": "2026-12-09"}, {"due": utc_in(-60)}, {"due": "2026-12-09T10:00:00+02:00"}, {"atDue": "wait"}, {"waitingOn": "  "}]:
+            status, _ = self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": dict(fields, state="parked", **bad)})
+            self.assertEqual(status, 400, bad)
+        stored = json.loads((self.project / ".claude/board/data/streams/s1.json").read_text())
+        self.assertEqual((stored["data"]["state"], stored["version"]), ("running", 1))
+        self.assertFalse((self.project / ".claude/board/data/items/i1.json").exists())
+
+        self.assertEqual(self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": dict(fields, state="parked")})[0], 200)
+        self.assertEqual(self.write({"op": "set", "collection": "streams", "doc_id": "s2", "data": dict(fields, title="New", state="parked")})[0], 200)
+        # A write without a state passes on a parked card, also on one parked before the fields existed.
+        self.assertEqual(self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"archived": True, "waitingOn": ""}})[0], 200)
+        self.assertEqual(self.write({"op": "update", "collection": "streams", "doc_id": "old", "data": {"archived": True}})[0], 200)
+        self.assertEqual(self.call("GET", "/api/docs/streams/s1")[1]["data"]["state"], "parked")
+        # A restore keeps a card as it was saved.
+        self.assertEqual(self.restore_write({"op": "set", "collection": "streams", "doc_id": "s3", "data": {"title": "Saved", "state": "parked"}})[0], 200)
 
     def test_one_server_per_project(self):
         self.start_server()
@@ -506,6 +551,47 @@ console.log(JSON.stringify([
             ["12:00 UTC+2"],
         ])
 
+    def test_page_parked_line_tooltip_and_order(self):
+        script = self.page_helpers() + "\n".join(page_function(name) for name in ["parkedNote", "markParked", "streamOrder"]) + """
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+applyZone("Asia/Jerusalem");
+const card = (id, fields) => Object.assign({ id, title: id, state: "parked", waitingOn: "Eyal's reply", due: "2026-12-09T08:00:00Z", atDue: "ask" }, fields);
+const show = (s) => {
+  const head = document.createElement("button"), title = document.createElement("span");
+  head.append(title); markParked(s, head, title);
+  return { line: shape(head).slice(1), tooltip: title.title };
+};
+const rankOf = () => 2;
+const sorted = (cards) => cards.sort(streamOrder).map(s => s.id);
+const late = { due: "2026-12-07T22:30:00Z" };
+const order = sorted([card("coming", { order: 1 }), card("late", Object.assign({ order: 2 }, late))]);
+const archivedOrder = sorted([card("coming", { order: 1 }), card("shelved", Object.assign({ order: 2, archived: true }, late))]);
+const mixedOrder = sorted([{ id: "running", state: "running", order: 1 }, card("late", Object.assign({ order: 2 }, late))]);
+console.log(JSON.stringify({
+  coming: show(card("coming")),
+  late: show(card("late", { due: "2026-12-07T22:30:00Z" })),
+  markup: show(card("markup", { waitingOn: "<b>x</b>" })),
+  bare: show({ id: "bare", state: "parked" }),
+  running: show(card("running", { state: "running" })),
+  badDue: show(card("bad", { due: "tomorrow" })),
+  archived: show(card("shelved", Object.assign({ archived: true }, late))),
+  order, archivedOrder, mixedOrder,
+}));
+"""
+        result = self.run_page_code(script)
+        coming = "Parked. Waiting on Eyal's reply. Due 2026-12-09 10:00 GMT+2."
+        late = "Parked. Waiting on Eyal's reply. Due 2026-12-08 00:30 GMT+2. Overdue."
+        markup = "Parked. Waiting on <b>x</b>. Due 2026-12-09 10:00 GMT+2."
+        self.assertEqual(result["coming"], {"line": [["span", "stream-line", coming, ""]], "tooltip": coming})
+        self.assertEqual(result["late"], {"line": [["span", "stream-line overdue", late, ""]], "tooltip": late})
+        self.assertEqual(result["markup"], {"line": [["span", "stream-line", markup, ""]], "tooltip": markup})
+        for name in ["bare", "running", "badDue", "archived"]:
+            self.assertEqual(result[name], {"line": [], "tooltip": ""}, name)
+        self.assertEqual(result["order"], ["late", "coming"])
+        self.assertEqual(result["archivedOrder"], ["coming", "shelved"])
+        # Within one rank an overdue parked card also goes before a card that is not parked.
+        self.assertEqual(result["mixedOrder"], ["late", "running"])
+
     def test_page_has_no_regex_lookbehind(self):
         """Safari before 16.4 cannot parse a lookbehind, and one in the page's script stops the whole page."""
         self.assertNotIn("(?<", PAGE.read_text())
@@ -663,6 +749,107 @@ class CliTest(BoardTest):
         output, _ = waiter.communicate(timeout=10)
         self.assertEqual(waiter.returncode, 0)
         self.assertIn('"item": "i1"', output)
+
+    def start_waiter(self):
+        waiter = subprocess.Popen([sys.executable, str(CLI), "--project", str(self.project), "wait", "--session", "home"], stdout=subprocess.PIPE, text=True)
+        self.processes.append(waiter)
+        return waiter
+
+    def test_waiter_wakes_by_itself_when_a_parked_card_falls_due(self):
+        self.start_server()
+        past = utc_in(-60)
+        self.restore_write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test"}},
+                   {"op": "set", "collection": "streams", "doc_id": "theirs", "data": parked("Theirs", past, no=2, owner="other")},
+                   {"op": "set", "collection": "streams", "doc_id": "gone", "data": parked("Archived", past, no=3, archived=True)},
+                   {"op": "set", "collection": "streams", "doc_id": "busy", "data": {"no": 4, "title": "Running", "state": "running", "due": past}},
+                   {"op": "set", "collection": "streams", "doc_id": "mine", "data": parked("Mine", utc_in(2), no=1)})
+        written = time.monotonic()
+        waiter = self.start_waiter()
+        output, _ = waiter.communicate(timeout=15)
+        elapsed = time.monotonic() - written
+        self.assertEqual(waiter.returncode, 0)
+        self.assertTrue(1.5 <= elapsed < 4, "the waiter ended after " + str(elapsed) + " s")
+        lines = output.splitlines()
+        self.assertEqual(lines[0], "1 parked card is due. echoReplies: off.")
+        self.assertEqual(len(lines), 2, output)
+        due = json.loads(lines[1])
+        self.assertEqual((due["card"], due["stream"], due["waitingOn"], due["atDue"], due["version"]), ("W1 Mine", "mine", "a run", "check", 1))
+        self.assertIn("due", due)
+
+    def test_waiter_ends_at_once_for_an_overdue_card(self):
+        self.start_server()
+        self.restore_write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test"}},
+                           {"op": "set", "collection": "streams", "doc_id": "late", "data": parked("Late", utc_in(-60), no=1)})
+        started = time.monotonic()
+        output, _ = self.start_waiter().communicate(timeout=15)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertIn('"stream": "late"', output)
+
+    def test_waiter_skips_a_handled_card_and_follows_a_moved_due(self):
+        self.start_server()
+        handled_due = utc_in(-60)
+        self.restore_write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test"}},
+                           {"op": "set", "collection": "streams", "doc_id": "handled", "data": parked("Handled", handled_due, no=1, dueHandled=handled_due)},
+                           {"op": "set", "collection": "streams", "doc_id": "later", "data": parked("Later", utc_in(60), no=2)})
+        waiter = self.start_waiter()
+        self.assertTrue(wait_until(lambda: self.call("GET", "/api/ping")[1]["waiters"] == 1, 5), "the waiter did not connect")
+        time.sleep(1.5)
+        self.assertIsNone(waiter.poll(), "the waiter ended for a card whose dueHandled is its due")
+
+        self.write({"op": "update", "collection": "streams", "doc_id": "later", "data": {"due": utc_in(1.5)}})
+        moved = time.monotonic()
+        output, _ = waiter.communicate(timeout=15)
+        self.assertTrue(1 <= time.monotonic() - moved < 4, "the waiter did not follow the earlier due")
+        self.assertIn('"stream": "later"', output)
+        self.assertNotIn('"stream": "handled"', output)
+
+    def test_waiter_prints_replies_and_due_cards_together(self):
+        self.start_server()
+        self.restore_write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test", "echoReplies": True}},
+                           {"op": "set", "collection": "streams", "doc_id": "late", "data": parked("Late", utc_in(-60), no=1)},
+                           {"op": "set", "collection": "streams", "doc_id": "talk", "data": {"no": 2, "title": "Talk", "state": "you"}},
+                           {"op": "set", "collection": "items", "doc_id": "i1", "data": {"stream": "talk", "status": "answered", "reply": "go", "repliedAt": "2026-12-07T10:00:00Z"}})
+        lines = self.start_waiter().communicate(timeout=15)[0].splitlines()
+        self.assertEqual(lines[0], "1 reply waits. 1 parked card is due. echoReplies: on.")
+        self.assertEqual([json.loads(line).get("item", json.loads(line)["stream"]) for line in lines[1:]], ["i1", "late"])
+
+    def test_status_and_check_for_parked_cards(self):
+        # A card parked before the fields existed, and an archived one: the server would refuse to park them now.
+        streams = self.project / ".claude/board/data/streams"
+        streams.mkdir(parents=True)
+        for doc_id, data in [("bare", {"no": 3, "title": "Bare", "state": "parked"}), ("old", {"no": 5, "title": "Old", "state": "parked", "archived": True})]:
+            (streams / (doc_id + ".json")).write_text(json.dumps({"id": doc_id, "data": data, "version": 1}))
+        self.start_server()
+        coming, past = "2099-01-01T08:00:00Z", "2026-01-01T08:00:00Z"
+        self.restore_write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test", "lastNo": 5}},
+                           {"op": "set", "collection": "streams", "doc_id": "coming", "data": parked("Coming", coming, no=1)},
+                           {"op": "set", "collection": "streams", "doc_id": "late", "data": parked("Late", past, no=2, waitingOn="Eyal's reply", atDue="ask")},
+                           {"op": "set", "collection": "streams", "doc_id": "handled", "data": parked("Handled", past, no=4, dueHandled=past)})
+
+        status = self.cli("status").stdout
+        self.assertIn("W1 Coming: parked, 0 open, 0 answered, waiting on a run, due " + coming + "\n", status)
+        self.assertIn("W2 Late: parked, 0 open, 0 answered, waiting on Eyal's reply, due " + past + ", OVERDUE\n", status)
+        self.assertIn("W4 Handled: parked, 0 open, 0 answered, waiting on a run, due " + past + "\n", status)
+        self.assertIn("W3 Bare: parked, 0 open, 0 answered\n", status)
+
+        findings = self.cli("check").stdout.splitlines()[:-1]
+        self.assertEqual(findings, ["W3 Bare is parked without waitingOn, due (ISO UTC) and atDue (check or ask).",
+                                    "W4 Handled was woken for its due time " + past + " but is still parked with it. Give it a new state or a new due.",
+                                    "W2 Late is overdue since " + past + ", waiting on Eyal's reply (atDue ask). Handle it first."])
+
+    def test_restore_keeps_cards_parked_before_the_fields(self):
+        snapshot = self.project / "snap.json"
+        snapshot.write_text(json.dumps({"collections": {
+            "meta": [{"id": "board", "data": {"title": "Test", "lastNo": 2}}],
+            "streams": [{"id": "legacy", "data": {"no": 1, "title": "Legacy", "state": "parked"}},
+                        {"id": "shelved", "data": {"no": 2, "title": "Shelved", "state": "parked", "archived": True}}],
+            "items": []}}))
+        restored = self.cli("restore", str(snapshot))
+        self.adopt_server()
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertIn("streams: 2 documents, snapshot 2", restored.stdout)
+        findings = self.cli("check").stdout.splitlines()[:-1]
+        self.assertEqual(findings, ["W1 Legacy is parked without waitingOn, due (ISO UTC) and atDue (check or ask)."])
 
     def test_new_card_status_check_snapshot(self):
         self.start_server()

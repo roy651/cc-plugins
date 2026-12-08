@@ -48,9 +48,10 @@ stream to it. You answer on it, per item.
 - **A header that stays in view**: the title row down to the line with the collapse buttons stays at the top while
   you scroll ("Keep the header in view" in the cog, on by default, off on a narrow window).
 - **A Compact button** left of the context meter, yellow from 40 percent and red from 70: it asks Claude to save the
-  project's state (handoff, memory, cards) first. It never types anything. When it shows "Ready: type /compact", the
-  page says beside it: In the terminal where this Claude session runs, type /compact and press Enter. "Hold: see
-  note" means Claude found a gap, and the note says which. With no session listening it says so and asks nothing.
+  project's state (handoff, memory, cards) first. It never types anything. When it shows "Ready: type /compact", a
+  popup on the button says: In the terminal where this Claude session runs, type /compact and press Enter. "Hold: see
+  note" means Claude found a gap, and the popup's note says which. Ready and Hold lapse back to "Compact" when the
+  context moves or a card changes. With no session listening it says so and asks nothing.
 
 ## How it works
 

@@ -845,7 +845,7 @@ console.log(JSON.stringify([rendered(structured(""" + json.dumps(talk["text"]) +
         elements found by id, classes, and click handlers a test can call."""
         page = PAGE.read_text()
         consts = [line for line in page.splitlines() if line.startswith(("const METERS", "const COMPACT_", "const NOBODY_LISTENS", "let meters", "let setupCommand", "let compactRefused"))]
-        names = ["shellQuote", "setupLine", "ago", "ageOf", "isStale", "counter", "compactView", "compactButton", "drawMeters", "waits",
+        names = ["shellQuote", "setupLine", "ago", "ageOf", "isStale", "counter", "compactLapsed", "compactView", "compactButton", "drawMeters", "waits",
                  "storedSticky", "saveSticky", "centredScroll", "headerShift"]
         return self.page_helpers(page) + """
 const nodes = {};
@@ -899,11 +899,17 @@ console.log(JSON.stringify({ before, fresh, oldQuotas, oldContext, noContext, of
         script = self.meters_script() + """
 const now = Date.UTC(2026, 11, 8, 12, 0), iso = (min) => new Date(now + min * 60000).toISOString();
 Date.now = () => now;  // compactButton reads the clock
-const show = (doc, ctx) => { const v = compactView(doc, ctx, now); return [v.label, v.cls, v.disabled, v.title, v.text]; };
+const show = (doc, ctx, streams) => { const v = compactView(doc, ctx, now, streams); return [v.label, v.cls, v.disabled, v.title, v.popup]; };
 const ready = { request: 3, requestedAt: iso(-5), handled: 3, handledAt: iso(-2), state: "ready", note: "handoff and memory saved", ctxAtReady: 72 };
+const hold = Object.assign({}, ready, { state: "hold", note: "a run is mid-write" });
+const cards = { before: [{ id: "a", updatedAt: iso(-3) }], newer: [{ id: "a", updatedAt: iso(-3) }, { id: "b", updatedAt: iso(-1) }],
+                archivedNewer: [{ id: "a", updatedAt: iso(-3) }, { id: "old", archived: true, updatedAt: iso(-1) }] };
 listening = { sessions: ["home"], home: "home" };
 state.meta = [{ id: "compact", request: 1, requestedAt: iso(-5), handled: 1, handledAt: iso(-2), state: "hold", note: "a run is mid-write" }];
+state.streams = cards.before;
 const drawn = compactButton(65);
+state.meta = [Object.assign({ id: "compact" }, ready)];
+const drawnReady = compactButton(72);
 // A click while no session listens is refused, with the reason beside the button.
 listening = { sessions: [], home: "home" };
 state.meta = [];
@@ -918,14 +924,21 @@ console.log(JSON.stringify({
   idle: show(undefined, 20),
   preparing: show({ request: 1, requestedAt: iso(-1) }, 20),
   preparingNextRequest: show(Object.assign({}, ready, { request: 4, requestedAt: iso(-1) }), 20),
-  ready: show(ready, 72),
-  hold: show(Object.assign({}, ready, { state: "hold", note: "a run is mid-write" }), 72),
+  ready: show(ready, 72, cards.before),
+  hold: show(hold, 72, cards.before),
   readyWhateverTheClocks: show(Object.assign({}, ready, { handledAt: iso(-4), requestedAt: iso(-1) }), 72)[0],
   readyAfterSmallDrop: show(ready, 58)[0],
   idleAfterCompaction: show(ready, 57)[0],
+  readyAfterGrowthOf1: show(ready, 73)[0],
+  idleAfterGrowthOf2: show(ready, 74)[0],
+  growthWithoutCtxAtReady: show(Object.assign({}, ready, { ctxAtReady: undefined }), 95)[0],
+  idleAfterNewerCard: show(ready, 72, cards.newer)[0],
+  readyAfterArchivedCard: show(ready, 72, cards.archivedNewer)[0],
+  holdRules: [show(hold, 74)[0], show(hold, 57)[0], show(hold, 72, cards.newer)[0], show(hold, 72, cards.archivedNewer)[0], show(hold, 73)[0]],
   idleByAge: show(Object.assign({}, ready, { handledAt: iso(-31), requestedAt: iso(-40) }), 72)[0],
   idleWhenUnanswered: show({ request: 2, handled: 1, requestedAt: iso(-31) }, 72)[0],
   drawn: drawn.children.map(c => [c.tag, c.className, textOf(c)]),
+  drawnReady: drawnReady.children.map(c => [c.tag, c.className, textOf(c), c.title]),
   refused, listeningAgain,
 }));
 """
@@ -936,16 +949,30 @@ console.log(JSON.stringify({
         self.assertEqual(result["preparing"][:3], ["Preparing…", "small compactbtn", True])
         self.assertEqual(result["preparingNextRequest"][0], "Preparing…")
         how = "In the terminal where this Claude session runs, type /compact and press Enter."
-        self.assertEqual(result["ready"], ["Ready: type /compact", "small compactbtn bad", False, "handoff and memory saved", how + " handoff and memory saved"])
+        # Ready with the context unchanged and no newer card; the popup and the title carry the explanation.
+        self.assertEqual(result["ready"], ["Ready: type /compact", "small compactbtn bad", False, how + " handoff and memory saved", how + " handoff and memory saved"])
         self.assertEqual(result["hold"], ["Hold: see note", "small compactbtn bad", False, "a run is mid-write", "a run is mid-write"])
         # The counters decide: an answer stamped before the request by a clock that runs behind still counts.
         self.assertEqual(result["readyWhateverTheClocks"], "Ready: type /compact")
         self.assertEqual(result["readyAfterSmallDrop"], "Ready: type /compact")
         self.assertEqual(result["idleAfterCompaction"], "Compact")
+        # The context grew 2 points or more: the session moved on. One point is a rounding step.
+        self.assertEqual(result["readyAfterGrowthOf1"], "Ready: type /compact")
+        self.assertEqual(result["idleAfterGrowthOf2"], "Compact")
+        self.assertEqual(result["growthWithoutCtxAtReady"], "Ready: type /compact")
+        # A card in play changed after the answer; an archived card's change does not count.
+        self.assertEqual(result["idleAfterNewerCard"], "Compact")
+        self.assertEqual(result["readyAfterArchivedCard"], "Ready: type /compact")
+        self.assertEqual(result["holdRules"], ["Compact", "Compact", "Compact", "Hold: see note", "Hold: see note"])
         self.assertEqual(result["idleByAge"], "Compact")
         self.assertEqual(result["idleWhenUnanswered"], "Compact")
-        # The note shows beside the button, not only as its tooltip.
-        self.assertEqual(result["drawn"], [["button", "small compactbtn warn", "Hold: see note"], ["span", "compactnote", "a run is mid-write"]])
+        # The explanation is only in the popup on the button, never a visible line beside it.
+        self.assertEqual(result["drawn"], [["button", "small compactbtn warn", "Hold: see note"], ["span", "compactpop", "a run is mid-write"]])
+        self.assertEqual(result["drawnReady"], [["button", "small compactbtn bad", "Ready: type /compact", how + " handoff and memory saved"],
+                                                ["span", "compactpop", how + " handoff and memory saved", ""]])
+        page = PAGE.read_text()
+        self.assertIn(".compactpop { display: none; position: absolute;", page)
+        self.assertIn(".compact:hover .compactpop, .compact:focus-within .compactpop { display: block; }", page)
         self.assertEqual(result["refused"], [["button", "small compactbtn warn", "Compact"], ["span", "compactnote", "No session is listening."]])
         self.assertEqual(result["listeningAgain"], ["Compact"])
 

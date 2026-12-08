@@ -191,9 +191,11 @@ one and stamps `requestedAt`, and the home session's waiter ends with `A compact
    backlog or tracker, every card's Updates and findings (`board.py check` clean), and the open items.
 2. Write `meta/compact` (an update) with `handled` equal to the request number `<n>`, `handledAt` (ISO UTC now),
    `ctxAtReady` (the current context percentage if you know it), `state` `ready` (all is saved) or `hold` (a gap
-   makes a compaction unsafe now), and a one line `note`: what was saved, or what the gap is.
+   makes a compaction unsafe now), and a one line `note`: what was saved, or what the gap is. Write it last, after
+   your own card updates: Ready and Hold lapse back to "Compact" when any card in play gets an `updatedAt` after
+   `handledAt`, or when the context grows 2 points above `ctxAtReady` (or falls 15 below it, after a compaction).
 3. Tell the person in the chat that the last step is theirs: In the terminal where this Claude session runs, type
-   /compact and press Enter. The page says the same beside the button, with the note.
+   /compact and press Enter. The page says the same, with the note, in a popup on the button.
 
 An open request older than 30 minutes is not acted on: the waiter does not wake for it, and `board.py status` says
 "An old compact request was dropped". Leave it as it is. The session cannot start a compaction itself. After the

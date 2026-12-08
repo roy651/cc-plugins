@@ -120,7 +120,12 @@ header.top.counting .clock { order: 1; flex-basis: 100%; }
 .meter.stale { --mc: var(--muted); }
 .metersoff { color: var(--muted); cursor: help; }
 /* The compact button, left of the context meter: neutral below 40 percent, warn from 40, bad from 70. */
-.compact { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.compact { position: relative; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+/* The ready or hold explanation: a popup under the button, shown while it is hovered or has the keyboard focus. */
+.compactpop { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 11; width: max-content; max-width: min(320px, 80vw);
+  padding: 8px 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+  font-family: var(--sans); font-size: 13px; line-height: 1.4; white-space: normal; }
+.compact:hover .compactpop, .compact:focus-within .compactpop { display: block; }
 button.compactbtn { font-family: var(--mono); }
 .compactnote { font-family: var(--sans); font-size: 13px; color: var(--fg); max-width: 60ch; }
 button.compactbtn.warn { color: var(--warn); border-color: var(--warn); }
@@ -497,25 +502,33 @@ function isStale(at, now) { const age = ageOf(at, now); return isNaN(age) || age
 // meta/compact.request by one and stamps requestedAt; the session answers with handled (the same number), handledAt,
 // state "ready" or "hold", a note and ctxAtReady. Counters, not clocks, decide whether a request is answered. The
 // last step, typing /compact, is the person's: the button never types anything, and in the ready and hold states a
-// visible line beside it (`text`) says what to do. The button goes back to "Compact" when the context fell 15 points
-// below ctxAtReady (a compaction happened), 30 minutes after the answer, or 30 minutes after a request with no
-// answer, which the session no longer acts on either.
+// popup on the button (`popup`, shown on hover and keyboard focus) says what to do. Ready and hold lapse back to
+// "Compact" when the context fell 15 points below ctxAtReady (a compaction happened) or grew 2 points above it (the
+// session moved on), when a card in play changed after handledAt, or 30 minutes after the answer. A request with no
+// answer lapses after 30 minutes, and the session no longer acts on it either.
 const COMPACT_RESET_MS = 30 * 60000;
 const COMPACT_HOW = "In the terminal where this Claude session runs, type /compact and press Enter.";
 const NOBODY_LISTENS = "No session is listening.";
 let compactRefused = false;  // the last click found no listening session
 function counter(value) { return Number.isInteger(value) ? value : 0; }
-function compactView(compact, ctx, now) {
+function compactLapsed(c, ctx, now, streams) {
+  if (isStale(c.handledAt, now)) return true;
+  if (typeof c.ctxAtReady === "number" && (ctx <= c.ctxAtReady - 15 || ctx >= c.ctxAtReady + 2)) return true;
+  const handled = logTime(c.handledAt);
+  return (streams || []).some(s => !s.archived && logTime(s.updatedAt) > handled);
+}
+function compactView(compact, ctx, now, streams) {
   const c = compact || {};
   const level = ctx >= 70 ? " bad" : ctx >= 40 ? " warn" : "";
-  const view = (label, title, disabled, text) => ({ label, cls: "small compactbtn" + level, title, disabled, text: text || "" });
+  const view = (label, title, disabled, popup) => ({ label, cls: "small compactbtn" + level, title, disabled, popup: popup || "" });
   const idle = view("Compact", "Ask Claude to save the project's state, so you can type /compact safely", false);
   const asked = counter(c.request), handled = counter(c.handled);
   if (asked === 0) return idle;
   if (asked > handled) return isStale(c.requestedAt, now) ? idle : view("Preparing…", "Claude is saving the project's state", true);
-  if (isStale(c.handledAt, now) || (typeof c.ctxAtReady === "number" && ctx <= c.ctxAtReady - 15)) return idle;
+  if (compactLapsed(c, ctx, now, streams)) return idle;
   const note = String(c.note || "");
-  if (c.state === "ready") return view("Ready: type /compact", note, false, (COMPACT_HOW + " " + note).trim());
+  const ready = (COMPACT_HOW + " " + note).trim();
+  if (c.state === "ready") return view("Ready: type /compact", ready, false, ready);
   if (c.state === "hold") return view("Hold: see note", note, false, note);
   return idle;
 }
@@ -529,14 +542,14 @@ async function requestCompact(button) {
 }
 function compactButton(ctx) {
   if (waits(listening.home)) compactRefused = false;
-  const view = compactView((state.meta || []).find(m => m.id === "compact"), ctx, Date.now());
+  const view = compactView((state.meta || []).find(m => m.id === "compact"), ctx, Date.now(), state.streams);
   const box = el("span", "compact");
   const b = el("button", view.cls, view.label); b.title = view.title; b.disabled = view.disabled;
   // Only the home session handles a request, so a click while its waiter is not connected is refused.
   b.addEventListener("click", () => { if (!waits(listening.home)) { compactRefused = true; drawMeters(); return; } requestCompact(b); });
   box.append(b);
-  const text = compactRefused ? NOBODY_LISTENS : view.text;
-  if (text) box.append(el("span", "compactnote", text));
+  if (view.popup) box.append(el("span", "compactpop", view.popup));
+  if (compactRefused) box.append(el("span", "compactnote", NOBODY_LISTENS));
   return box;
 }
 

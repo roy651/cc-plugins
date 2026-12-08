@@ -8,20 +8,33 @@ Long sessions with parallel work produce long chat reports, and the answers to t
 board moves that exchange to a page you keep open beside the session. Claude writes the state of every work
 stream to it. You answer on it, per item.
 
+## Quick install
+
+| Step | Where | What to type |
+|---|---|---|
+| 1. Add the marketplace | a shell | `claude plugin marketplace add roy651/cc-plugins` |
+| 2. Install the plugin | a shell | `claude plugin install river-board@cc-plugins` |
+| 3. Load it | a session that was already running | `/reload-plugins` (a new session needs nothing) |
+
+To update to a new version later, in this order:
+
+| Step | Where | What to type |
+|---|---|---|
+| 1. Get the version | a session | `/plugin`, the Marketplaces tab, `cc-plugins`, "Update marketplace" |
+| | or a shell | `claude plugin marketplace update cc-plugins`, then `claude plugin update river-board@cc-plugins` |
+| 2. Load it | a session that was already running | `/reload-plugins` (closing the `/plugin` panel after an update does this by itself) |
+| 3. Restart the board | the session | `/river-board:board` (the server restarts on the new version, the open page reconnects) |
+
 ## Quick start
 
-1. In a Claude Code session in the project folder, type `/river-board:board`. The first session opens the board,
-   offers the work streams it would put on it, and becomes the home session. The page opens in the browser.
-2. Meters (optional, once per person): run `board.py meters-setup` yourself, in your own terminal. See
-   [Session meters](#session-meters).
-3. A second session on the same project: start it with a name of its own ("work on the board as <name>"), then
-   type `/river-board:board`.
-4. After a new plugin version, in this order:
-   1. Get it: `/plugin`, the Marketplaces tab, the marketplace, "Update marketplace". In a shell:
-      `claude plugin marketplace update <marketplace>`, then `claude plugin update river-board@<marketplace>`.
-   2. In a session that was already running: `/reload-plugins`. Closing the `/plugin` panel after an update does
-      this by itself. A new session needs nothing.
-   3. `/river-board:board`. It restarts the board's server on the new version, and the open page reconnects.
+| You want | What to do | What happens |
+|---|---|---|
+| A board for this project | In a session in the project folder, type `/river-board:board` | The session offers the work streams it would put on the board, opens the page in the browser and becomes the home session |
+| To answer Claude | Reply on the card and press Send | The session wakes while the header's chip says "listening" or "running". When it says "away", type "read the board" in the chat |
+| A new work stream | The plus button in the header, or `/river-board:board <text>` | A new card with your text as its first note |
+| A second session on the same project | Start it with a name of its own ("work on the board as <name>"), then type `/river-board:board` | It joins the board and offers to add its own work streams |
+| The board again in a later session | `/river-board:board` | It says what waits for you and starts listening |
+| Meters in the header (optional, once per person) | Run `board.py meters-setup` yourself, in your own terminal | See [Session meters](#session-meters) |
 
 ## What you get
 
@@ -103,13 +116,7 @@ reconnects the same way. It refuses requests from any other web page on your mac
 
 ## Install
 
-```
-claude plugin marketplace add roy651/cc-plugins
-claude plugin install river-board@cc-plugins
-```
-
-Then run `/reload-plugins` in an open session, or start a new one. The command is still `/board` (full form
-`/river-board:board`).
+See [Quick install](#quick-install). The command is still `/board` (full form `/river-board:board`).
 
 ## Use
 

@@ -36,6 +36,7 @@ PLUGIN_VERSION = json.loads((SKILL.parent.parent / ".claude-plugin" / "plugin.js
 sys.path.insert(0, str(SKILL))
 import board  # noqa: E402
 import board_meters  # noqa: E402
+import board_server  # noqa: E402
 
 
 def page_function(name, html=None):
@@ -75,6 +76,11 @@ class BoardTest(unittest.TestCase):
         (self.project / ".claude").mkdir()
         (self.project / ".claude" / "board.json").write_text(json.dumps({"mode": "local", "title": "Test", "session": "home"}))
         self.processes = []
+        # Every server a test starts, and every board.py it runs, lists boards here, never under ~/.claude/river-board.
+        self.board_home = Path(tempfile.mkdtemp(prefix="board-registry-"))
+        environment = mock.patch.dict(os.environ, {"RIVER_BOARD_HOME": str(self.board_home)})
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def tearDown(self):
         for process in self.processes:
@@ -2130,6 +2136,194 @@ eval(fs.readFileSync(standInPath, "utf8"));
         self.assertIn("A compact is requested (request 4, since " + fresh + ").", self.cli("status").stdout)
         self.assertNotIn("compact", self.cli("status", "--session", "other").stdout)
         self.assertEqual(waiter.wait(timeout=10), 0)
+
+
+class JoinTest(BoardTest):
+    """The registry of boards, board.py boards and join, and a folder that works on another folder's board."""
+
+    def local_board(self, title, session):
+        folder = Path(tempfile.mkdtemp(prefix="board-test-")).resolve()
+        (folder / ".claude").mkdir()
+        (folder / ".claude" / "board.json").write_text(json.dumps({"mode": "local", "title": title, "session": session}))
+        return folder
+
+    def cli_in(self, folder, *args, timeout=30):
+        return subprocess.run([sys.executable, str(CLI), "--project", str(folder), *args], capture_output=True, text=True, timeout=timeout)
+
+    def registry_files(self):
+        return sorted((self.board_home / "boards").glob("*.json"))
+
+    def test_server_lists_its_board_in_the_registry(self):
+        self.start_server()
+        files = self.registry_files()
+        self.assertEqual(len(files), 1)
+        entry = json.loads(files[0].read_text())
+        self.assertEqual(sorted(entry), ["project", "session", "startedAt", "title"])
+        self.assertEqual((entry["project"], entry["title"], entry["session"]), (str(self.project.resolve()), "Test", "home"))
+        self.assertIsNotNone(board.parse_time(entry["startedAt"]))
+        self.assertNotIn(self.info["token"], files[0].read_text())
+
+    def test_boards_lists_the_other_boards_and_starts_no_server(self):
+        self.start_server()
+        resting = self.local_board("Resting", "rest-home")
+        board_server.register(resting, resting / ".claude" / "board.json")
+        gone = self.local_board("Gone", "gone-home")
+        board_server.register(gone, gone / ".claude" / "board.json")
+        (gone / ".claude" / "board.json").unlink()
+        # Title and session are read from the pointer, not from the registry entry.
+        (resting / ".claude" / "board.json").write_text(json.dumps({"mode": "local", "title": "Resting, renamed", "session": "rest-home"}))
+        self.assertEqual(len(self.registry_files()), 3)
+
+        listed = self.cli("boards")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual([json.loads(line) for line in listed.stdout.splitlines()],
+                         [{"project": str(resting), "title": "Resting, renamed", "session": "rest-home", "running": False}])
+        self.assertEqual(len(self.registry_files()), 2, "the entry of the folder that lost its pointer was not removed")
+
+        from_resting = [json.loads(line) for line in self.cli_in(resting, "boards").stdout.splitlines()]
+        self.assertEqual(from_resting, [{"project": str(self.project.resolve()), "title": "Test", "session": "home", "running": True}])
+        for folder in (resting, gone):
+            self.assertFalse((folder / ".claude" / "board" / "server.json").exists(), "boards started a server")
+
+    def test_join_writes_the_pointer_and_refuses_four_cases(self):
+        home = self.project.resolve()
+        joining = Path(tempfile.mkdtemp(prefix="board-test-")).resolve()
+        pointer = joining / ".claude" / "board.json"
+        no_board = Path(tempfile.mkdtemp(prefix="board-test-")).resolve()
+        has_pointer = self.local_board("Own", "own-home")
+        own_pointer = (has_pointer / ".claude" / "board.json").read_text()
+
+        refusals = [(has_pointer, (str(home), "--session", "side"), "has a .claude/board.json already"),
+                    (joining, (str(no_board), "--session", "side"), "has no local board to join"),
+                    (joining, (str(joining), "--session", "side"), "cannot join its own board"),
+                    (joining, (str(home), "--session", " "), "Give this session a name"),
+                    (joining, (str(home), "--session", "home"), "home is the home session of that board")]
+        for folder, args, reason in refusals:
+            with self.subTest(reason=reason):
+                refused = self.cli_in(folder, "join", *args)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(reason, refused.stderr)
+        self.assertFalse(pointer.exists())
+        self.assertFalse((no_board / ".claude").exists())
+        self.assertEqual((has_pointer / ".claude" / "board.json").read_text(), own_pointer)
+
+        joined = self.cli_in(joining, "join", str(home), "--session", "side")
+        self.assertEqual(joined.returncode, 0, joined.stderr)
+        self.assertEqual(json.loads(pointer.read_text()), {"mode": "joined", "board": str(home), "session": "side"})
+        self.assertFalse((home / ".claude" / "board" / "server.json").exists(), "join started a server")
+
+    def test_a_joined_folder_works_on_the_home_board(self):
+        self.start_server()
+        home = self.project.resolve()
+        joining = Path(tempfile.mkdtemp(prefix="board-test-")).resolve()
+        self.assertEqual(self.cli_in(joining, "join", str(home), "--session", "side").returncode, 0)
+
+        made = self.cli_in(joining, "new-card", "side-card", "Side card", "--owner", "side")
+        self.assertEqual(json.loads(made.stdout), {"id": "side-card", "no": 1}, made.stderr)
+        self.assertTrue((home / ".claude" / "board" / "data" / "streams" / "side-card.json").exists())
+        self.assertEqual(json.loads(self.cli_in(joining, "get", "streams", "side-card").stdout)["data"]["owner"], "side")
+        self.write({"op": "set", "collection": "streams", "doc_id": "home-card", "data": {"no": 2, "title": "Home card", "state": "idle", "updatedAt": utc_in(0)}},
+                   {"op": "set", "collection": "items", "doc_id": "ask-side", "data": {"stream": "side-card", "status": "open", "askedBy": "claude"}},
+                   {"op": "set", "collection": "items", "doc_id": "ask-home", "data": {"stream": "home-card", "status": "open", "askedBy": "claude"}})
+
+        side_status = self.cli_in(joining, "status").stdout
+        self.assertIn("session side: 1 open cards", side_status)
+        self.assertIn("W1 Side card: idle, 1 open, 0 answered", side_status)
+        self.assertNotIn("Home card", side_status)
+        self.assertNotIn("Side card", self.cli("status").stdout)
+
+        side_waiter = subprocess.Popen([sys.executable, str(CLI), "--project", str(joining), "wait", "--session", "side"], stdout=subprocess.PIPE, text=True)
+        home_waiter = subprocess.Popen([sys.executable, str(CLI), "--project", str(home), "wait", "--session", "home"], stdout=subprocess.PIPE, text=True)
+        self.processes += [side_waiter, home_waiter]
+        self.assertTrue(wait_until(lambda: self.call("GET", "/api/ping")[1]["sessions"] == ["home", "side"], 5), "the waiters did not connect")
+        self.write({"op": "update", "collection": "items", "doc_id": "ask-side", "data": {"status": "answered", "reply": "go", "repliedAt": utc_in(0)}})
+        output, _ = side_waiter.communicate(timeout=10)
+        self.assertEqual(side_waiter.returncode, 0)
+        self.assertIn('"item": "ask-side"', output)
+        time.sleep(1)
+        self.assertIsNone(home_waiter.poll(), "the home session's waiter woke for a reply on the joined session's card")
+        self.assertFalse((joining / ".claude" / "board").exists(), "a command in the joined folder wrote board files there")
+
+        (home / ".claude" / "board.json").unlink()
+        gone = self.cli_in(joining, "status")
+        self.assertNotEqual(gone.returncode, 0)
+        self.assertEqual(gone.stderr.strip(), "The board this folder joined (" + str(home) + ") is gone. Delete .claude/board.json here to open a new board.")
+
+    def test_a_joined_waiter_exits_when_the_home_board_is_gone(self):
+        for removed in ("pointer", "folder"):
+            with self.subTest(removed=removed):
+                home = self.local_board("Home", "alpha")
+                joining = Path(tempfile.mkdtemp(prefix="board-test-")).resolve()
+                self.assertEqual(self.cli_in(joining, "join", str(home), "--session", "beta").returncode, 0)
+                self.assertEqual(self.cli_in(home, "list", "meta").returncode, 0)
+                server = json.loads((home / ".claude" / "board" / "server.json").read_text())
+                self.addCleanup(lambda pid=server["pid"]: subprocess.run(["kill", str(pid)], capture_output=True))
+                waiter = subprocess.Popen([sys.executable, str(CLI), "--project", str(joining), "wait", "--session", "beta"],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                self.processes.append(waiter)
+                self.assertTrue(wait_until(lambda: (board.ping(server) or {}).get("waiters") == 1, 5), "the waiter did not connect")
+
+                if removed == "pointer":
+                    (home / ".claude" / "board.json").unlink()
+                else:
+                    shutil.rmtree(home)
+                os.kill(server["pid"], signal.SIGTERM)
+                _, errors = waiter.communicate(timeout=15)
+                self.assertNotEqual(waiter.returncode, 0)
+                self.assertIn("The board this folder joined (" + str(home) + ") is gone.", errors)
+                if removed == "pointer":
+                    # The data folder stays. A new server would have rewritten server.json with its own pid.
+                    self.assertEqual(json.loads((home / ".claude" / "board" / "server.json").read_text())["pid"], server["pid"], "the waiter started a new server")
+                    self.assertIsNone(board.ping(server))
+                else:
+                    self.assertFalse(home.exists(), "the waiter brought the home folder back")
+
+    def test_a_join_of_a_joined_folder_says_so(self):
+        home = self.project.resolve()
+        middle = Path(tempfile.mkdtemp(prefix="board-test-")).resolve()
+        self.assertEqual(self.cli_in(middle, "join", str(home), "--session", "beta").returncode, 0)
+        last = Path(tempfile.mkdtemp(prefix="board-test-")).resolve()
+        (last / ".claude").mkdir()
+        (last / ".claude" / "board.json").write_text(json.dumps({"mode": "joined", "board": str(middle), "session": "gamma"}))
+        result = self.cli_in(last, "status")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.strip(), "The board this folder joined (" + str(middle) + ") is itself joined to another board. Write the home board's folder as \"board\" in .claude/board.json here.")
+        self.assertFalse((home / ".claude" / "board").exists(), "a server was started")
+
+    def test_boards_lists_past_broken_files(self):
+        empty_server = self.local_board("Empty server file", "one")
+        list_server = self.local_board("List server file", "two")
+        list_pointer = self.local_board("List pointer", "three")
+        for folder, text in ((empty_server, "{}"), (list_server, "[]")):
+            (folder / ".claude" / "board").mkdir()
+            (folder / ".claude" / "board" / "server.json").write_text(text)
+        (list_pointer / ".claude" / "board.json").write_text("[]")
+        for folder in (empty_server, list_server, list_pointer):
+            board_server.register(folder, folder / ".claude" / "board.json")
+
+        listed = self.cli("boards")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        expected = sorted([{"project": str(empty_server), "title": "Empty server file", "session": "one", "running": False},
+                           {"project": str(list_server), "title": "List server file", "session": "two", "running": False}], key=lambda entry: entry["project"])
+        self.assertEqual([json.loads(line) for line in listed.stdout.splitlines()], expected)
+        self.assertEqual(len(self.registry_files()), 2, "the entry whose pointer is not an object was not removed")
+
+    def test_a_folder_under_two_spellings_is_listed_once(self):
+        home = self.project.resolve()
+        other_case = home.parent / home.name.swapcase()
+        if not other_case.exists():
+            self.skipTest("the temp file system is case-sensitive")
+        other = self.local_board("Other", "other-home")
+        for folder in (home, other_case, other):
+            board_server.register(folder, home / ".claude" / "board.json")
+        board_server.register(other.parent / other.name.swapcase(), other / ".claude" / "board.json")
+        self.assertEqual(len(self.registry_files()), 4)
+
+        from_home = [json.loads(line)["project"] for line in self.cli("boards").stdout.splitlines()]
+        self.assertEqual(len(from_home), 1)
+        self.assertTrue(os.path.samefile(from_home[0], other))
+        from_other = [json.loads(line)["project"] for line in self.cli_in(other, "boards").stdout.splitlines()]
+        self.assertEqual(from_other, [min(str(home), str(other_case))])
 
 
 if __name__ == "__main__":

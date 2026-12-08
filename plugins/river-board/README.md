@@ -33,6 +33,7 @@ To update to a new version later, in this order:
 | To answer Claude | Reply on the card and press Send | The session wakes while the header's chip says "listening" or "running". When it says "away", type "read the board" in the chat |
 | A new work stream | The plus button in the header, or `/river-board:board <text>` | A new card with your text as its first note |
 | A second session on the same project | Start it with a name of its own ("work on the board as <name>"), then type `/river-board:board` | It joins the board and offers to add its own work streams |
+| A session in another folder on the same board | In that folder, type `/river-board:board` and choose the board to join | It lists your other boards, asks whether to open a new board here or join one, and on join works on that board under its own name |
 | The board again in a later session | `/river-board:board` | It says what waits for you and starts listening |
 | Meters in the header (optional, once per person) | Run `board.py meters-setup` yourself, in your own terminal | See [Session meters](#session-meters) |
 
@@ -103,6 +104,13 @@ what you type and what Claude writes never overwrite each other. Claude reads an
 command line over the server. After `/board`, Claude runs `board.py wait` in the background: it ends, and wakes
 the session, when a reply waits or a parked card comes due on one of that session's cards. Each session waits
 under its own name: the server refuses a second waiter under a name that already listens.
+
+A session in another folder can work on the same board. Every server lists its board in
+`~/.claude/river-board/boards/` (folder, title and home session, no address or token). When `/board` runs in a
+folder with no board and other boards exist, the session lists them and asks whether to open a new board here or
+join one. On join, `board.py join` writes `.claude/board.json` in that folder with `"mode": "joined"`, the board's
+folder and the session's name, and every `board.py` command there works on the joined board. The data stays in the
+home folder. The choice is kept in the folder: delete its `.claude/board.json` to choose again.
 
 You never start or stop the server. `/board` starts it and opens the page once. It ends by itself after 30
 minutes with no page open and no waiter. A new server keeps the last one's address, so an open page reconnects by
@@ -182,7 +190,7 @@ numbers are, and the page greys a meter out after 30 minutes.
 | `skills/board/SKILL.md` | The protocol Claude follows: the data model, how to write a card, how to read replies |
 | `skills/board/board.html` | The page: a generic renderer, served as it is |
 | `skills/board/board_server.py` | The local server: serves the page, keeps the documents as files, sends live updates |
-| `skills/board/board.py` | The session's command line: reads, writes, the waiter, status, new cards, checks, snapshot, restore |
+| `skills/board/board.py` | The session's command line: reads, writes, the waiter, status, new cards, checks, snapshot, restore, the list of boards and join |
 | `skills/board/board_meters.py` | The meters' feed: the status line passes its input to it, and it writes the numbers for the board's server |
 | `skills/board/snapshot.py` | Writes the md files, and the snapshot of a claude.ai board when one is moved here |
 | `commands/board.md` | The `/board` command |
@@ -194,3 +202,6 @@ numbers are, and the page greys a meter out after 30 minutes.
 - The page opens only on the machine that runs the session. Access from a phone or another device is not part of
   this version.
 - Desktop notifications from the page depend on the browser allowing them. The chime does not.
+- Joining a board from another folder works only for the same user on the same machine. The list shows every board
+  of this user, and nothing is joined without your yes.
+- The meters stay per session: the header shows the home session's context window, not a joined session's.

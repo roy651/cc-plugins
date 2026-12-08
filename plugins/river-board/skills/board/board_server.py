@@ -8,6 +8,9 @@ token. The file stays after the server ends, so the next server takes the same t
 free, and an open page reconnects by itself. Every document is one file, <project>/.claude/board/data/<collection>/<id>.json, holding
 {"id", "data", "version"}. The server is the only writer. A write with a stale `if_version` is refused.
 
+At every start it also lists the board in the user's registry of boards, ~/.claude/river-board/boards/ (or
+$RIVER_BOARD_HOME/boards/ when that is set), so a session in another folder can find it and join it.
+
 The page and board.py read the documents over HTTP and get every change on one event stream. The server ends by
 itself after the idle time with no page open and no waiter connected. board.py starts it when it is not running,
 and replaces it, with SIGTERM, when the running server reports a version older than the plugin's.
@@ -15,6 +18,7 @@ and replaces it, with SIGTERM, when the running server reports a version older t
 
 import argparse
 import fcntl
+import hashlib
 import hmac
 import json
 import os
@@ -536,6 +540,38 @@ def write_server_file(path, port, token):
     os.replace(temporary, path)
 
 
+def registry_dir():
+    """The user's registry of boards: one file per board, so that `board.py boards` in another folder finds them."""
+    base = os.environ.get("RIVER_BOARD_HOME")
+    return (Path(base) if base else Path.home() / ".claude" / "river-board") / "boards"
+
+
+def registry_file(project):
+    """A board's file in the registry, named by a short hash of its resolved project folder."""
+    return registry_dir() / (hashlib.sha256(str(project).encode("utf-8")).hexdigest()[:16] + ".json")
+
+
+def register(project, pointer_file):
+    """Writes this board's entry in the registry: the folder, the pointer's title and home session, and the start
+    time. No port, pid or token. A failure is ignored: the board works without the entry."""
+    try:
+        pointer = json.loads(pointer_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pointer = {}
+    if not isinstance(pointer, dict):
+        pointer = {}
+    entry = {"project": str(project), "title": pointer.get("title"), "session": pointer.get("session"),
+             "startedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    path = registry_file(project)
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError:
+        pass
+
+
 def previous_address(path):
     """The port and token of the last server of this project, or (0, None)."""
     try:
@@ -567,7 +603,8 @@ def main():
     parser.add_argument("--idle-seconds", type=float, default=1800)
     args = parser.parse_args()
 
-    board_dir = Path(args.project).resolve() / ".claude" / "board"
+    project = Path(args.project).resolve()
+    board_dir = project / ".claude" / "board"
     board_dir.mkdir(parents=True, exist_ok=True)
     # One server per project: the lock is held for the server's whole life.
     lock = open(board_dir / "server.lock", "w")
@@ -587,6 +624,7 @@ def main():
     server.version = plugin_version()
     signal.signal(signal.SIGTERM, lambda signum, frame: stop_between_writes(server.store))
     write_server_file(server_file, server.server_port, server.token)
+    register(project, board_dir.parent / "board.json")
     threading.Thread(target=stop_when_idle, args=(server, server.store, args.idle_seconds), daemon=True).start()
     server.serve_forever()
 

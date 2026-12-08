@@ -38,9 +38,12 @@ writes them by hand. It needs `python3` and a browser on this machine. The page 
 | `check [--session <name>]` | The checks of "Before a report" that need no judgement. |
 | `snapshot` | Writes `open.md`, `archived.md` and `snapshot.json` (see "Snapshot"). |
 | `restore <snapshot.json>` | Loads a snapshot into a board that has no cards and no items. |
+| `boards` | The person's other boards on this machine, one JSON line each: `project`, `title`, `session` (its home session), `running`. Starts no server. |
+| `join <folder> --session <name>` | Makes this folder work on the board of `<folder>`, as the session `<name>` (see "Open a board"). Starts no server. |
 
 A write pinned with `--if-version` (or `if_version` in a batch) is refused when the document has moved on. Read it
-again and retry. Without `--session`, `status` and `check` use the home session's name.
+again and retry. Without `--session`, `status` and `check` use the home session's name, or in a folder that joined
+another folder's board, the session its pointer names.
 
 ## Open a board
 
@@ -49,15 +52,28 @@ again and retry. Without `--session`, `status` and `check` use the home session'
    If it is there, use that board and follow "Resume a board". A pointer with a `url` and no `mode` is a board on
    claude.ai: follow "Move a claude.ai board here". Never open a second board for the same project unless the
    person asks.
-2. The title is the one the person gave, or else the project folder's name.
-3. Write `.claude/board.json` with `"mode": "local"`, the title and the session name.
-4. Seed the board with one `board.py batch`: the `meta/board` document with the title and `lastNo`, one `streams`
+2. In a folder with no `.claude/board.json`, run `board.py boards` first. When it prints nothing, go on with step 3.
+   When it prints boards, ask the person one question that lists them (title, folder, running or not): open a new
+   board here, or join one of them. To join one:
+   - Take a session name: the folder's name, unless the person gives another. It must differ from that board's home
+     session and from the owners already on its cards (read them in `<folder>/.claude/board/data/streams/`).
+   - Run `board.py join <folder> --session <name>`. It writes `.claude/board.json` here as `{"mode": "joined",
+     "board": <folder>, "session": <name>}`. When it refuses, tell the person its reason.
+   - Go on as a second session does at its first `/board` (see "Several sessions on one board"): run `board.py
+     start`, offer this session's current work streams as cards with its name as `owner` (`board.py new-card <id>
+     <title> --owner <name>`), add them only when the person agrees, and start `board.py wait --session <name>`.
+     Never seed the board.
+
+   A folder that has a `.claude/board.json` is never asked.
+3. The title is the one the person gave, or else the project folder's name.
+4. Write `.claude/board.json` with `"mode": "local"`, the title and the session name.
+5. Seed the board with one `board.py batch`: the `meta/board` document with the title and `lastNo`, one `streams`
    document per work stream numbered from 1 (see "Card numbers"), the open `items`, a first `log` line. Then list
    one collection once to confirm the writes read back. Write no `clocks`: a new board has no countdowns unless the
    person asks for them (see "Countdowns").
-5. Run `board.py start`. It opens the page in the browser. Give the person the address it prints, and say that you
+6. Run `board.py start`. It opens the page in the browser. Give the person the address it prints, and say that you
    could not see the page rendered.
-6. Start the waiter (see "Wake-up").
+7. Start the waiter (see "Wake-up").
 
 The server serves `board.html` from this skill's folder at every page load, so a newer page needs no republish.
 The data stays as it is.
@@ -68,7 +84,10 @@ On `/board` in a session that has not used the board yet, or when the person say
 
 1. Read `.claude/board.json`. If it has no `session`, write one: the project folder's name, unless the person gives
    another. This session is then the home session. If it has one, this session is that home session, unless the
-   person started it as another session (see "Several sessions on one board").
+   person started it as another session (see "Several sessions on one board"). If its `mode` is `joined`, this
+   session is the session it names, on the board of the folder in `board`: every `board.py` command run here works
+   on that board, the waiter runs as `wait --session <that name>`, and step 4 is left to the home session. When
+   `board.py` says the joined board is gone, tell the person what it says.
 2. Run `board.py start`. It opens the page only when no page is open.
 3. Run `board.py status`, and read the items and transcript lines of the cards it names (`board.py query items
    stream=<id>`, `board.py query talk stream=<id>`). Keep the cards, the open and answered items, and the newest
@@ -145,6 +164,9 @@ like a ticket number. Items have no number.
 `/board title <name>`: update `meta/board.title` (pinned with `if_version`), write the same title to
 `.claude/board.json`, and add a `log` line. The page shows the new title at once.
 
+The title lives in the home folder's `.claude/board.json`. A joined session never writes a title into its own
+pointer: it writes the home folder's, the folder named by its pointer's `board`.
+
 The person can also change the title from the page's cog. The page then writes `meta/board.title` and a `log` line
 itself. The pointer then differs from the board: the board wins, so fix the pointer at the next read.
 
@@ -209,7 +231,8 @@ compaction, "Resume a board" covers the session.
 
 ## Snapshot
 
-`/board snapshot` runs `board.py snapshot`. It writes three files into `.claude/board/` in the project folder:
+`/board snapshot` runs `board.py snapshot`. It writes three files into `.claude/board/` in the home folder (the
+project folder, or for a joined session the folder named by its pointer's `board`):
 
 - `open.md`: every card that is not archived, with its items and its transcript.
 - `archived.md`: the archived cards, in the same shape.
@@ -420,6 +443,12 @@ Several sessions may work behind one board, each on its own cards.
 - A second session on the same project is started by the person with a name of its own ("work on the board as
   <name>"). That name must differ from the home session's. A second session is never the home session. A session
   started with no such name is the home session.
+- A second session can also work from another folder: it joined the board from there (see "Open a board"), and
+  that folder's pointer names the board's folder and the session's name. Everything in this section holds for it
+  the same way. It writes file paths on its cards as absolute paths, since the board belongs to another folder.
+  The board's data stays in the home folder. The joined folder holds its pointer, and a `.claude/board/meters/`
+  folder when the status line feeds the meters, which nothing reads. The header's meters show the home folder's
+  sessions, not the joined one.
 - At its first `/board`, a second session offers to add its own current work streams as cards with its name as
   `owner`, and adds them only when the person agrees. It never seeds the board again and never touches other
   sessions' cards.

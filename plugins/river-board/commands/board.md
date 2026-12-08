@@ -9,7 +9,8 @@ Load the `board` skill and follow it.
   them as the skill says. In a session that has not used the board yet, run the skill's "Resume a board" first: it
   starts the board's server, opens the page when none is open, and starts the waiter. If the pointer names a board
   on claude.ai (a `url` and no `mode`), offer the skill's "Move a claude.ai board here". If no board exists, offer
-  to open one and list the work streams you would put on it.
+  to open one and list the work streams you would put on it, or, when `board.py boards` lists other boards, to join
+  one of them, as the skill's "Open a board" says.
 - With `open`: open a board for this project if none exists, seeded with the session's current work streams.
 - With `title <name>`: change the board's title as the skill's "Change the title" says.
 - With `countdowns <line>`, for example `countdowns daily update 20, smoke 22`: set the header's countdowns as the

@@ -24,9 +24,13 @@ Usage: python3 board.py [--project <folder>] <command> ...
   restore <snapshot.json>       loads a snapshot into a board that has no cards and no items
   meters-setup [--undo] [--yes] run once by the person: makes the status line feed the board's meters (see
                                 "Session meters" in the skill); --undo puts the previous status line back
+  boards                        the other boards of this user on this machine, one JSON line each
+  join <folder> --session <name>
+                                makes this folder work on the board of <folder>, as the session <name>
 
-The project folder defaults to the current folder. Every command but meters-setup starts the server when it is not
-running, and restarts it when it runs an older version of the plugin.
+The project folder defaults to the current folder. In a folder that joined another folder's board, every command
+but meters-setup works on that board. Every command but meters-setup, boards and join starts the server when it is
+not running, and restarts it when it runs an older version of the plugin.
 """
 
 import argparse
@@ -45,7 +49,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import snapshot
-from board_server import parkable, plugin_version
+from board_server import parkable, plugin_version, registry_dir
 
 HERE = Path(__file__).resolve().parent
 STREAM_TIMEOUT = 30       # seconds without a line from the server, pings included, before the waiter reconnects
@@ -186,10 +190,89 @@ def read_board(server):
 
 
 def pointer(project):
+    """The folder's .claude/board.json, or {} when there is none or it is not a JSON object."""
     try:
-        return json.loads((project / ".claude" / "board.json").read_text(encoding="utf-8"))
+        found = json.loads((project / ".claude" / "board.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    return found if isinstance(found, dict) else {}
+
+
+def board_folder(project):
+    """The folder whose board the commands work on, and the session status and check default to. A folder whose
+    pointer has mode "joined" works on the board of the folder it names, as the session it names."""
+    here = pointer(project)
+    if here.get("mode") != "joined":
+        return project, here.get("session")
+    joined = here.get("board")
+    joined_mode = pointer(Path(joined)).get("mode") if isinstance(joined, str) else None
+    if joined_mode == "joined":
+        sys.exit("The board this folder joined (" + joined + ") is itself joined to another board. Write the home board's folder as \"board\" in .claude/board.json here.")
+    if joined_mode != "local":
+        sys.exit("The board this folder joined (" + str(joined) + ") is gone. Delete .claude/board.json here to open a new board.")
+    return Path(joined).resolve(), here.get("session")
+
+
+# Other boards of this user, and joining one.
+
+def same_folder(one, other):
+    """True for one folder under two spellings, such as two letter cases on a case-insensitive disk."""
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return one == other
+
+
+def is_running(server):
+    """True when a server file names a port and a token, and its server answers the ping."""
+    usable = isinstance(server, dict) and isinstance(server.get("port"), int) and isinstance(server.get("token"), str)
+    return usable and ping(server) is not None
+
+
+def list_boards(project):
+    """Prints the registered boards other than this folder's, one JSON line each, with title and home session read
+    fresh from their pointers. An entry whose folder has no local board any more is removed. A folder registered
+    under two spellings is printed once, the first by sorted path. Starts no server."""
+    folder = registry_dir()
+    entries = []
+    for path in folder.glob("*.json") if folder.is_dir() else []:
+        try:
+            entries.append((Path(json.loads(path.read_text(encoding="utf-8"))["project"]).resolve(), path))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # unreadable: left as it is
+    found = []
+    for other, path in sorted(entries, key=lambda entry: str(entry[0])):
+        if same_folder(other, project) or any(same_folder(other, Path(entry["project"])) for entry in found):
+            continue
+        other_pointer = pointer(other)
+        if other_pointer.get("mode") != "local":
+            path.unlink(missing_ok=True)
+            continue
+        found.append({"project": str(other), "title": other_pointer.get("title"), "session": other_pointer.get("session"),
+                      "running": is_running(read_server_file(other))})
+    for entry in found:
+        print(json.dumps(entry, ensure_ascii=False))
+
+
+def join(project, folder_text, session):
+    """Writes this folder's pointer to the board of another folder. Starts no server."""
+    here = project / ".claude" / "board.json"
+    if here.exists():
+        sys.exit("This folder has a .claude/board.json already. Nothing was changed.")
+    joined = Path(folder_text).expanduser().resolve()
+    if joined == project:
+        sys.exit("A folder cannot join its own board. Nothing was changed.")
+    joined_pointer = pointer(joined)
+    if joined_pointer.get("mode") != "local":
+        sys.exit(str(joined) + " has no local board to join. Nothing was changed.")
+    session = session.strip()
+    if not session:
+        sys.exit("Give this session a name with --session. Nothing was changed.")
+    if session == joined_pointer.get("session"):
+        sys.exit(session + " is the home session of that board. Choose another name. Nothing was changed.")
+    here.parent.mkdir(parents=True, exist_ok=True)
+    here.write_text(json.dumps({"mode": "joined", "board": str(joined), "session": session}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("Joined the board '" + str(joined_pointer.get("title") or "") + "' of " + str(joined) + " as the session " + session + ".")
 
 
 # Cards, items and ownership, as the skill defines them.
@@ -391,11 +474,14 @@ def wait_once(server, session, home, processes):
         connection.close()
 
 
-def wait(project, session):
-    home = pointer(project).get("session")
+def wait(folder, session):
+    """Waits from the folder the command was run in. A join is resolved again at every pass, so a waiter whose home
+    board is gone exits with the reason and never starts a server in its folder."""
     processes = watched_processes()
     refused_since = None
     while True:
+        project, _ = board_folder(folder)
+        home = pointer(project).get("session")
         server = connect(project)
         try:
             result = wait_once(server, session, home, processes)
@@ -933,18 +1019,29 @@ def parse_arguments():
     setup = commands.add_parser("meters-setup")
     setup.add_argument("--undo", action="store_true")
     setup.add_argument("--yes", action="store_true")
+    commands.add_parser("boards")
+    joining = commands.add_parser("join")
+    joining.add_argument("folder")
+    joining.add_argument("--session", required=True)
     return parser.parse_args()
 
 
 def main():
     args = parse_arguments()
     project = Path(args.project).resolve()
-    if args.command == "wait":
-        wait(project, args.session)
-        return
     if args.command == "meters-setup":
         meters_setup(project, args.undo, args.yes)
         return
+    if args.command == "boards":
+        list_boards(project)
+        return
+    if args.command == "join":
+        join(project, args.folder, args.session)
+        return
+    if args.command == "wait":
+        wait(project, args.session)
+        return
+    project, default_session = board_folder(project)
     server = connect(project)
     home = pointer(project).get("session")
 
@@ -973,11 +1070,11 @@ def main():
         for result in write(server, batch_writes(Path(args.file))):
             print(json.dumps(result))
     elif args.command == "status":
-        status(read_board(server), args.session or home, home)
+        status(read_board(server), args.session or default_session, home)
     elif args.command == "new-card":
         new_card(server, args.doc_id, args.title, args.owner)
     elif args.command == "check":
-        check(read_board(server), args.session or home, home)
+        check(read_board(server), args.session or default_session, home)
     elif args.command == "snapshot":
         write_snapshot(server, project)
     elif args.command == "restore":

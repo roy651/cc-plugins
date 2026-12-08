@@ -109,7 +109,11 @@ STAND_IN = """
   };
 
   window.claude = { use: async (name) => (name === "db" ? db : null) };
-  window.board = { onListening(callback) { listeningListeners.push(callback); callback(listening); } };
+  window.board = {
+    onListening(callback) { listeningListeners.push(callback); callback(listening); },
+    meters: () => call("GET", "/api/meters"),
+    ping: () => call("GET", "/api/ping"),
+  };
 })();
 """
 
@@ -156,6 +160,35 @@ def parkable(card):
     return isinstance(waiting_on, str) and waiting_on.strip() != "" and iso_utc(card.get("due")) is not None and card.get("atDue") in ("check", "ask")
 
 
+def read_meters(board_dir, home_claude_id):
+    """The meters for the page, from the files the status line feed writes in .claude/board/meters/, one per Claude
+    Code session, and the older .claude/board/meters.json. The quotas belong to the account, so they come from the
+    newest file by its `at`. The context window comes from the home session's file when the server knows that
+    session's id and the file exists, else from the newest. A file that does not parse, or has no readable `at`, is
+    skipped. No file gives {}."""
+    found = []
+    for path in sorted((board_dir / "meters").glob("*.json")) + [board_dir / "meters.json"]:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and iso_utc(data.get("at")) is not None:
+            found.append((path, data))
+    if not found:
+        return {}
+    newest_entry = max(found, key=lambda entry: iso_utc(entry[1]["at"]))
+    newest = newest_entry[1]
+    home = next((entry for entry in found if home_claude_id and entry[0] == board_dir / "meters" / (home_claude_id + ".json")), None)
+    ctx_path, ctx_data = home or newest_entry
+    number = lambda value: value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    reset = newest.get("h5reset")
+    # `at` dates the quotas, `ctxAt` the context window. `ctxSession` says whether the context window is the home
+    # session's own ("home") or the most recent session's ("newest").
+    return {"ctx": number(ctx_data.get("ctx")), "h5": number(newest.get("h5")), "h5reset": reset if isinstance(reset, (str, int, float)) else None,
+            "d7": number(newest.get("d7")), "at": newest["at"], "ctxAt": ctx_data["at"], "ctxSession": "home" if home else "newest",
+            "source": str(ctx_path.relative_to(board_dir))}
+
+
 def plugin_version():
     """The plugin's version from .claude-plugin/plugin.json, two folders above this skill's folder, or None."""
     try:
@@ -176,6 +209,15 @@ class Store:
         self.docs = {name: {} for name in COLLECTIONS}
         self.streams = []           # (role, session, queue) for every open event stream
         self.leases = {}            # "collection/id" -> (holder, expires)
+        # Session name -> the Claude Code session id its waiter sent. Kept in a file beside the data, so a restarted
+        # server still knows the home session's meters file before its waiter reconnects.
+        self.claude_ids_file = data_dir.parent / "claude_ids.json"
+        try:
+            self.claude_ids = json.loads(self.claude_ids_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.claude_ids = {}
+        if not isinstance(self.claude_ids, dict):
+            self.claude_ids = {}
         self.quiet_since = time.monotonic()
         for name in COLLECTIONS:
             folder = data_dir / name
@@ -296,13 +338,22 @@ class Store:
 
     # Event streams. A new stream gets every collection first, then each change as it happens.
 
-    def open_stream(self, role, session):
+    def open_stream(self, role, session, claude_id=""):
         """Refuses a waiter whose session name already listens. The check and the registration share one lock hold,
-        so two waiters that connect at once cannot both get in."""
+        so two waiters that connect at once cannot both get in. A waiter's Claude Code session id is kept for its
+        session name."""
         stream = queue.Queue()
         with self.lock:
             if role == "waiter" and session in self.waiting_sessions():
                 raise Refused(409, "a session named " + json.dumps(session) + " already listens on this board")
+            if role == "waiter" and claude_id and self.claude_ids.get(session) != claude_id:
+                self.claude_ids[session] = claude_id
+                temporary = self.claude_ids_file.with_name(self.claude_ids_file.name + ".tmp")
+                try:
+                    temporary.write_text(json.dumps(self.claude_ids), encoding="utf-8")
+                    os.replace(temporary, self.claude_ids_file)
+                except OSError:
+                    pass  # kept in memory until the server ends
             for name in COLLECTIONS:
                 stream.put(event_text("docs", {"collection": name, "docs": self.listing(name)}))
             self.streams.append((role, session, stream))
@@ -383,10 +434,15 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/events":
             query = parse_qs(url.query)
             role = "waiter" if query.get("role") == ["waiter"] else "page"
-            self.send_events(role, query.get("session", [""])[0])
+            self.send_events(role, query.get("session", [""])[0], query.get("claude_session", [""])[0])
         elif url.path == "/api/ping":
+            # `board` is this plugin's board.py, for the page's "Run once: python3 <board.py> meters-setup".
             self.send_json(200, {"pages": store.count("page"), "waiters": store.count("waiter"), "sessions": store.waiting_sessions(),
-                                 "version": self.server.version})
+                                 "version": self.server.version, "board": str(PAGE.resolve().with_name("board.py"))})
+        elif url.path == "/api/meters":
+            with store.lock:
+                home_claude_id = store.claude_ids.get(store.home_session())
+            self.send_json(200, read_meters(store.data_dir.parent, home_claude_id))
         elif len(parts) == 3 and parts[:2] == ["api", "docs"] and parts[2] in COLLECTIONS:
             self.send_json(200, {"docs": store.listing(parts[2])})
         elif len(parts) == 4 and parts[:2] == ["api", "docs"] and parts[2] in COLLECTIONS:
@@ -447,9 +503,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_events(self, role, session):
+    def send_events(self, role, session, claude_id):
         store = self.server.store
-        stream = store.open_stream(role, session)
+        stream = store.open_stream(role, session, claude_id)
         # The page and the waiter send nothing after their request, so a read returns only when they close the
         # connection. It then ends the stream at once, which keeps the listening state and the idle time exact.
         threading.Thread(target=lambda: (self.rfile.read(1), stream.put(None)), daemon=True).start()

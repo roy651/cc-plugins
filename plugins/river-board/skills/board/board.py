@@ -22,9 +22,11 @@ Usage: python3 board.py [--project <folder>] <command> ...
   check [--session <name>]      the checks of the skill's "Before a report" that need no judgement
   snapshot                      writes open.md, archived.md and snapshot.json into .claude/board/
   restore <snapshot.json>       loads a snapshot into a board that has no cards and no items
+  meters-setup [--undo] [--yes] run once by the person: makes the status line feed the board's meters (see
+                                "Session meters" in the skill); --undo puts the previous status line back
 
-The project folder defaults to the current folder. Every command starts the server when it is not running, and
-restarts it when it runs an older version of the plugin.
+The project folder defaults to the current folder. Every command but meters-setup starts the server when it is not
+running, and restarts it when it runs an older version of the plugin.
 """
 
 import argparse
@@ -32,6 +34,7 @@ import fcntl
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -53,6 +56,7 @@ STALE_AFTER = timedelta(hours=24)
 BLOCK_LINES_MAX = 30
 LINES_BEHIND_MAX = 5      # Claude's transcript lines after the last write of a card's blocks before check reports it
 STATUS_LINES_MAX = 40
+COMPACT_MAX_AGE = timedelta(minutes=30)  # a compact request older than this is not acted on
 
 
 # The server.
@@ -306,12 +310,40 @@ def read_timeout(board, session, home):
     return min(STREAM_TIMEOUT, (min(coming) - now).total_seconds() + DUE_MARGIN)
 
 
+def whole_number(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def open_compact_request(board, session, home):
+    """meta/compact when it holds a request the home session has not answered: its counter `request` above
+    `handled` (absent counts as 0), else None. Only the home session is asked. Counters, not clocks, so the page's
+    and the session's clocks never need to agree."""
+    compact = next((m for m in board["meta"] if m["id"] == "compact"), {})
+    if session != home or whole_number(compact.get("request")) <= whole_number(compact.get("handled")):
+        return None
+    return compact
+
+
+def is_old_request(compact):
+    """A request older than COMPACT_MAX_AGE, or with no readable requestedAt, is dropped: the person has moved on."""
+    requested = parse_time(compact.get("requestedAt"))
+    return requested is None or utc_now() - requested > COMPACT_MAX_AGE
+
+
+def compact_request(board, session, home):
+    """An open compact request young enough to act on, else None."""
+    compact = open_compact_request(board, session, home)
+    return compact if compact and not is_old_request(compact) else None
+
+
 def wake_reasons(board, session, home, versions):
-    """(board, replies, due cards, versions) when a reply waits or a parked card is due, else None."""
+    """(board, replies, due cards, compact request, versions) when a reply waits, a parked card is due or a compact is
+    requested, else None."""
     if not all(collection in board for collection in ("meta", "streams", "items")):
         return None
     replies, due = waiting_replies(board, session, home), due_cards(board, session, home, utc_now())
-    return (board, replies, due, versions) if replies or due else None
+    compact = compact_request(board, session, home)
+    return (board, replies, due, compact, versions) if replies or due or compact else None
 
 
 class NameTaken(Exception):
@@ -323,7 +355,11 @@ def wait_once(server, session, home, processes):
     parked card falls due, or None when the session is gone. Each read is bounded by the next due time, so a card
     falls due with no event from the server."""
     connection = http.client.HTTPConnection("127.0.0.1", server["port"], timeout=STREAM_TIMEOUT)
-    connection.request("GET", "/events?role=waiter&session=" + quote(session, safe="") + "&token=" + quote(server["token"], safe=""))
+    # The session's Claude Code id, when its shell has one, tells the server which status line file holds this
+    # session's context window.
+    claude_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    claude_part = "&claude_session=" + quote(claude_id, safe="") if claude_id else ""
+    connection.request("GET", "/events?role=waiter&session=" + quote(session, safe="") + claude_part + "&token=" + quote(server["token"], safe=""))
     sock = connection.sock  # the response reads through this socket, so its timeout bounds each read
     response = connection.getresponse()
     if response.status == 409:
@@ -383,19 +419,23 @@ def wait(project, session):
         if result is None:
             print("The session that started this waiter is gone. Nothing to read.")
             sys.exit(2)
-        board, replies, due, versions = result
-        print_wake(meta_board(board), replies, due, versions)
+        board, replies, due, compact, versions = result
+        print_wake(meta_board(board), replies, due, compact, versions)
         return
 
 
-def print_wake(meta, replies, due, versions):
+def print_wake(meta, replies, due, compact, versions):
     echo = "on" if meta.get("echoReplies") is True else "off"
     counts = []
     if replies:
         counts.append(str(len(replies)) + (" reply waits." if len(replies) == 1 else " replies wait."))
     if due:
         counts.append(str(len(due)) + (" parked card is due." if len(due) == 1 else " parked cards are due."))
+    if compact:
+        counts.append("A compact is requested.")
     print(" ".join(counts) + " echoReplies: " + echo + ".")
+    if compact:
+        print(json.dumps({"compact": True, "request": compact.get("request"), "requestedAt": compact.get("requestedAt")}))
     for card, item in replies:
         fields = {"card": card_name(card), "stream": card["id"], "item": item["id"], "kind": item.get("kind"),
                   "askedBy": item.get("askedBy"), "title": item.get("title"), "choice": item.get("choice"),
@@ -443,7 +483,12 @@ def status(board, session, home):
     unnumbered = [c["id"] for c in board["streams"] if not has_number(c)]
 
     head = ["Board '" + str(meta_board(board).get("title") or "") + "', session " + str(session) + ": " + str(len(live)) + " open cards, " + str(len(owned) - len(live)) + " archived."]
-    tail = [str(quiet) + (" other open card has" if quiet == 1 else " other open cards have") + " nothing waiting."] if quiet else []
+    compact = open_compact_request(board, session, home)
+    if compact and is_old_request(compact):
+        head.append("An old compact request was dropped (request " + str(compact.get("request")) + ", " + str(compact.get("requestedAt")) + "). Do not act on it.")
+    elif compact:
+        head.append("A compact is requested (request " + str(compact.get("request")) + ", since " + str(compact.get("requestedAt")) + "). Handle it as the skill's \"Compact request\" says.")
+    tail =[str(quiet) + (" other open card has" if quiet == 1 else " other open cards have") + " nothing waiting."] if quiet else []
     if unnumbered:
         tail.append("Cards without a number: " + ", ".join(unnumbered))
     room = STATUS_LINES_MAX - len(head) - len(tail)
@@ -584,6 +629,250 @@ def restore(server, snapshot_path):
         print(name + ": " + str(len(list_docs(server, name))) + " documents, snapshot " + str(expected))
 
 
+# The meters' feed. Claude Code passes the context window and the quotas only to the status line command, so
+# meters-setup points the person's status line at a small script that feeds the board and then shows the status line
+# they had, unchanged. Everything it writes is under ~/.claude, and it asks before it changes anything.
+
+OUR_COMMAND = "python3 ~/.claude/river-board/statusline.py"
+OUR_SCRIPT = "river-board/statusline.py"  # a status line command that names it is ours, however its path is spelled
+OLD_LINE_NOTE = ("If a status line script of yours still has the line from an older river-board that writes the meters with jq "
+                 "(it contains .claude/board/meters), you can delete it. The board reads that file too until you do.")
+
+STATUS_LINE_SCRIPT = '''"""The status line command that river-board's `board.py meters-setup` installed.
+
+It feeds the board's meters (board_meters.py, beside this file), then runs the status line command that was set
+before, kept in wrapped.json, through /bin/sh with the same input, and prints its output unchanged. With none, it
+prints one plain line. `board.py meters-setup --undo` puts the previous status line back.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+# Set while the wrapped command runs. A wrapped command that calls this script again finds it and ends at once, so
+# the script never calls itself without end.
+MARKER = "RIVER_BOARD_STATUSLINE"
+
+
+def field(data, *keys):
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data
+
+
+def plain_line(status):
+    """The model name, then ctx, 5h and 7d in percent. A part without a number is left out."""
+    model = field(status, "model", "display_name")
+    parts = [model] if isinstance(model, str) and model else []
+    for label, keys in (("ctx", ("context_window",)), ("5h", ("rate_limits", "five_hour")), ("7d", ("rate_limits", "seven_day"))):
+        value = field(status, *keys, "used_percentage")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            parts.append(label + " " + str(round(value)) + "%")
+    return " | ".join(parts)
+
+
+def main():
+    if os.environ.get(MARKER):
+        return
+    raw = sys.stdin.buffer.read()
+    try:
+        status = json.loads(raw)
+    except ValueError:
+        status = None
+    try:
+        import board_meters
+        board_meters.feed(status)
+    except Exception:
+        pass
+    try:
+        wrapped = json.loads((HERE / "wrapped.json").read_text(encoding="utf-8")).get("command")
+    except (OSError, ValueError, AttributeError):
+        wrapped = None
+    if isinstance(wrapped, str) and wrapped:
+        try:
+            result = subprocess.run(wrapped, shell=True, input=raw, stdout=subprocess.PIPE, env=dict(os.environ, **{MARKER: "1"}))
+        except Exception:
+            sys.exit(1)  # nothing to show, and no traceback under the status line
+        sys.stdout.buffer.write(result.stdout)
+        sys.stdout.flush()
+        sys.exit(result.returncode)
+    print(plain_line(status))
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def is_ours(line):
+    return isinstance(line, dict) and OUR_SCRIPT in str(line.get("command") or "")
+
+
+def read_settings(path):
+    """The bytes of settings.json (None when there is no file) and its object. Stops on a file that is not a JSON
+    object."""
+    raw = path.read_bytes() if path.exists() else None
+    try:
+        settings = json.loads(raw) if raw is not None else {}
+    except ValueError:
+        settings = None
+    if not isinstance(settings, dict):
+        sys.exit(str(path) + " is not a valid JSON object. Fix it, then run meters-setup again. Nothing was changed.")
+    return raw, settings
+
+
+def read_wrapped(path):
+    """The status line saved in wrapped.json, or None when there is none. Stops on a file that is not JSON."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    except ValueError:
+        sys.exit(str(path) + " does not read as JSON. Nothing was changed.")
+
+
+def unwritable(paths):
+    """The first of these paths, or of the folders that would hold them, that cannot be written, or None."""
+    for path in paths:
+        while not path.exists():
+            path = path.parent
+        if not os.access(path, os.W_OK):
+            return path
+    return None
+
+
+def confirmed(yes):
+    if yes:
+        return True
+    try:
+        return input("Proceed? [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def stop_if_changed(path, raw):
+    """settings.json must still hold the bytes the plan was built on, or a change made meanwhile would be lost."""
+    if (path.read_bytes() if path.exists() else None) != raw:
+        sys.exit(str(path) + " changed while you were answering. Nothing was changed. Run meters-setup again.")
+
+
+def write_settings(path, settings):
+    """Every key kept in its order, 2 space indent, a final newline. Written to a temporary file beside the real file
+    (a link is followed) with the real file's mode, then renamed onto it: a link stays a link, and no reader sees half
+    a file."""
+    real = path.resolve()
+    real.parent.mkdir(parents=True, exist_ok=True)
+    temporary = real.with_name(real.name + ".river-board.tmp")
+    try:
+        temporary.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if real.exists():
+            shutil.copymode(real, temporary)
+        os.replace(temporary, real)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def install_scripts(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(HERE / "board_meters.py", folder / "board_meters.py")
+    (folder / "statusline.py").write_text(STATUS_LINE_SCRIPT, encoding="utf-8")
+
+
+def print_project_note(project, user_settings):
+    """A project's own statusLine wins over the user's, so the board is not fed in that project."""
+    for name in ("settings.json", "settings.local.json"):
+        path = project / ".claude" / name
+        if path.resolve() == user_settings.resolve():
+            continue
+        try:
+            line = json.loads(path.read_text(encoding="utf-8")).get("statusLine")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if line is not None and not is_ours(line):
+            print("Note: " + str(path) + " sets its own statusLine. It wins over your user settings in this project, so the board's meters are not fed here.")
+
+
+def meters_setup(project, undo, yes):
+    claude = Path.home() / ".claude"
+    folder, settings_path = claude / "river-board", claude / "settings.json"
+    wrapped_path = folder / "wrapped.json"
+    raw, settings = read_settings(settings_path)
+    current = settings.get("statusLine")
+    ours = is_ours(current)
+    if undo and not ours:
+        print("The board's meters are not set up in " + str(settings_path) + ". Nothing changed.")
+        return
+    blocked = unwritable([settings_path.resolve(), settings_path.resolve().parent, folder])
+    if blocked:
+        sys.exit("Cannot write " + str(blocked) + ": it is read-only. Nothing was changed.")
+    # Microseconds in the name, so two runs within a second never share a backup.
+    backup = settings_path.with_name(settings_path.name + ".before-river-board-" + utc_now().strftime("%Y%m%dT%H%M%S%fZ"))
+    backup_line = ["  " + str(backup) + "  (a copy of settings.json as it is now)"] if raw is not None else []
+
+    if undo:
+        previous = read_wrapped(wrapped_path)
+        dropped = is_ours(previous)
+        if dropped:
+            previous = None
+        print("\n".join(["This changes statusLine in " + str(settings_path),
+                         "  from: " + json.dumps(current, ensure_ascii=False),
+                         "  to:   " + (json.dumps(previous, ensure_ascii=False) if previous is not None else "none (the key is removed)"),
+                         "writes:"] + backup_line + ["and removes " + str(wrapped_path) + ". The scripts in " + str(folder) + " and the backups stay."]))
+        if dropped:
+            print("wrapped.json names river-board's own status line, which would call itself, so it is not put back.")
+        if not confirmed(yes):
+            print("Nothing changed.")
+            return
+        stop_if_changed(settings_path, raw)
+        if raw is not None:
+            backup.write_bytes(raw)
+        if previous is None:
+            del settings["statusLine"]
+        else:
+            settings["statusLine"] = previous
+        write_settings(settings_path, settings)
+        wrapped_path.unlink(missing_ok=True)
+        print("Done. The previous status line is back.")
+        return
+
+    if ours:
+        install_scripts(folder)
+        print("The board's meters are set up already in " + str(settings_path) + ". Refreshed " + str(folder / "board_meters.py") + " and " + str(folder / "statusline.py") + ".")
+        if is_ours(read_wrapped(wrapped_path)):
+            wrapped_path.unlink()
+            print("Dropped " + str(wrapped_path) + ": it named river-board's own status line, which would call itself.")
+        print_project_note(project, settings_path)
+        return
+    if current is not None and not isinstance(current, dict):
+        sys.exit("statusLine in " + str(settings_path) + " is not an object. Nothing was changed.")
+    new = {"type": "command", "command": OUR_COMMAND} if current is None else dict(current, command=OUR_COMMAND)
+    wrapped_line = ["  " + str(wrapped_path) + "  (your status line as it is now, which statusline.py keeps showing)"] if current is not None else []
+    print("\n".join(["This changes statusLine in " + str(settings_path),
+                     "  from: " + (json.dumps(current, ensure_ascii=False) if current is not None else "none"),
+                     "  to:   " + json.dumps(new, ensure_ascii=False),
+                     "writes:"] + backup_line + ["  " + str(folder / "board_meters.py"), "  " + str(folder / "statusline.py")] + wrapped_line))
+    if not confirmed(yes):
+        print("Nothing changed.")
+        return
+    stop_if_changed(settings_path, raw)
+    if raw is not None:
+        backup.write_bytes(raw)
+    install_scripts(folder)
+    if current is not None:
+        wrapped_path.write_text(json.dumps(current, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    else:
+        wrapped_path.unlink(missing_ok=True)  # left from an earlier setup whose status line was removed by hand
+    settings["statusLine"] = new
+    write_settings(settings_path, settings)
+    print("Done. The board's meters show after the status line's next draw, in every project with a board. Undo with: meters-setup --undo")
+    if current is not None:
+        print(OLD_LINE_NOTE)
+    print_project_note(project, settings_path)
+
+
 # The command line.
 
 def data_argument(args):
@@ -641,6 +930,9 @@ def parse_arguments():
     commands.add_parser("check").add_argument("--session")
     commands.add_parser("snapshot")
     commands.add_parser("restore").add_argument("file")
+    setup = commands.add_parser("meters-setup")
+    setup.add_argument("--undo", action="store_true")
+    setup.add_argument("--yes", action="store_true")
     return parser.parse_args()
 
 
@@ -649,6 +941,9 @@ def main():
     project = Path(args.project).resolve()
     if args.command == "wait":
         wait(project, args.session)
+        return
+    if args.command == "meters-setup":
+        meters_setup(project, args.undo, args.yes)
         return
     server = connect(project)
     home = pointer(project).get("session")

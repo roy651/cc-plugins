@@ -7,7 +7,9 @@ Each test makes its own project folder under the system temp folder (TMPDIR) and
 Set BOARD_SNAPSHOT to a copy of a real snapshot.json to also restore it and compare the counts.
 """
 
+import contextlib
 import http.client
+import io
 import json
 import os
 import shutil
@@ -21,6 +23,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 from urllib.parse import quote
 
 SKILL = Path(__file__).resolve().parent.parent / "skills" / "board"
@@ -32,6 +35,7 @@ NODE = shutil.which("node")
 PLUGIN_VERSION = json.loads((SKILL.parent.parent / ".claude-plugin" / "plugin.json").read_text())["version"]
 sys.path.insert(0, str(SKILL))
 import board  # noqa: E402
+import board_meters  # noqa: E402
 
 
 def page_function(name, html=None):
@@ -836,6 +840,139 @@ console.log(JSON.stringify([rendered(structured(""" + json.dumps(talk["text"]) +
         self.assertEqual(talk_tree, expected)
         self.assertEqual(answer_tree, expected)
 
+    def meters_script(self):
+        """The page's meters, compact button and sticky choice, with the stand-in document grown by what they use:
+        elements found by id, classes, and click handlers a test can call."""
+        page = PAGE.read_text()
+        consts = [line for line in page.splitlines() if line.startswith(("const METERS", "const COMPACT_", "const NOBODY_LISTENS", "let meters", "let setupCommand", "let compactRefused"))]
+        names = ["shellQuote", "setupLine", "ago", "ageOf", "isStale", "counter", "compactView", "compactButton", "drawMeters", "waits",
+                 "storedSticky", "saveSticky", "centredScroll", "headerShift"]
+        return self.page_helpers(page) + """
+const nodes = {};
+document.getElementById = (id) => nodes[id] || (nodes[id] = new FakeNode("div"));
+FakeNode.prototype.replaceChildren = function (...n) { this.children = []; this.append(...n); };
+FakeNode.prototype.addEventListener = function (name, handler) { (this.handlers = this.handlers || {})[name] = handler; };
+const state = { meta: [] };
+let listening = { sessions: [], home: "home" };
+const stored = {};
+globalThis.localStorage = { getItem: (k) => k in stored ? stored[k] : null, setItem: (k, v) => { stored[k] = String(v); } };
+""" + "\n".join(consts) + "\n" + "\n".join(page_function(name, page) for name in names) + "\n"
+
+    def test_page_meters_and_meters_off(self):
+        script = self.meters_script() + """
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+applyZone("UTC");
+const draw = (m) => { meters = m; drawMeters(); const box = nodes.meters; return { shown: box.children.map(c => [c.tag, c.className, textOf(c), c.title]), hint: [nodes.metersHint.hidden, nodes.metersHint.textContent] }; };
+const before = draw(null);
+const fresh = draw({ ctx: 45, h5: 85, h5reset: "2026-12-08T14:00:00Z", d7: 30, at: "2026-12-08T11:58:00Z", ctxAt: "2026-12-08T11:50:00Z", ctxSession: "home" });
+const oldQuotas = draw({ ctx: 10, h5: null, d7: 96, at: "2026-12-08T11:00:00Z", ctxAt: "2026-12-08T11:55:00Z", ctxSession: "newest" });
+const oldContext = draw({ ctx: 75, h5: 5, d7: 6, at: "2026-12-08T11:58:00Z", ctxAt: "2026-12-08T11:20:00Z", ctxSession: "home" });
+const noContext = draw({ ctx: null, h5: 5, d7: 6, at: "2026-12-08T11:58:00Z", ctxAt: "2026-12-08T11:58:00Z" });
+setupCommand = "python3 " + shellQuote("/p/skills/board/board.py") + " meters-setup";
+const off = draw({});
+console.log(JSON.stringify({ before, fresh, oldQuotas, oldContext, noContext, off, quoted: shellQuote("/Users/a b/it's/board.py") }));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["before"], {"shown": [], "hint": [True, "Run once: python3 <the plugin's skills/board/board.py> meters-setup"]})
+        self.assertEqual([c[:2] for c in result["fresh"]["shown"]], [["span", "compact"], ["span", "meter ctx"], ["span", "meter h5 high"], ["span", "meter d7"], ["span", "age"]])
+        self.assertEqual(result["fresh"]["shown"][1][3], "Context window: 45% used, read 10 min ago")
+        self.assertEqual(result["fresh"]["shown"][2][3], "5 hour quota: 85% used, resets at 14:00 UTC, read 2 min ago")
+        # Each meter greys by its own time: old quotas with a fresh context, and an old context with fresh quotas.
+        self.assertEqual([c[1] for c in result["oldQuotas"]["shown"]], ["compact", "meter ctx", "meter d7 full stale", "age"])
+        self.assertEqual(result["oldQuotas"]["shown"][1][3], "Context window: 10% used, read 5 min ago. This is the most recent session's number, not necessarily the home session's")
+        # A stale context number: no compact button.
+        self.assertEqual([c[1] for c in result["oldContext"]["shown"]], ["meter ctx stale", "meter h5", "meter d7", "age"])
+        self.assertEqual([c[1] for c in result["noContext"]["shown"]], ["meter h5", "meter d7", "age"])
+        line = "Run once: python3 '/p/skills/board/board.py' meters-setup"
+        self.assertEqual(result["off"]["shown"], [["span", "metersoff", "Meters off", line]])
+        self.assertEqual(result["off"]["hint"], [False, line])
+        # The quoted path runs in the shell as one word, a space and a single quote included.
+        self.assertEqual(subprocess.run(["sh", "-c", "printf %s " + result["quoted"]], capture_output=True, text=True).stdout, "/Users/a b/it's/board.py")
+        # The 7 day meter is pink, one variable for every palette; amber, red and stale still override it.
+        page = PAGE.read_text()
+        self.assertIn(".meter.d7 { --mc: var(--pink); }", page)
+        self.assertEqual(page.count("--pink:"), 1)
+        self.assertLess(page.index(".meter.d7 {"), page.index(".meter.high {"))
+        self.assertLess(page.index(".meter.full {"), page.index(".meter.stale {"))
+
+    def test_page_compact_button_states(self):
+        script = self.meters_script() + """
+const now = Date.UTC(2026, 11, 8, 12, 0), iso = (min) => new Date(now + min * 60000).toISOString();
+Date.now = () => now;  // compactButton reads the clock
+const show = (doc, ctx) => { const v = compactView(doc, ctx, now); return [v.label, v.cls, v.disabled, v.title, v.text]; };
+const ready = { request: 3, requestedAt: iso(-5), handled: 3, handledAt: iso(-2), state: "ready", note: "handoff and memory saved", ctxAtReady: 72 };
+listening = { sessions: ["home"], home: "home" };
+state.meta = [{ id: "compact", request: 1, requestedAt: iso(-5), handled: 1, handledAt: iso(-2), state: "hold", note: "a run is mid-write" }];
+const drawn = compactButton(65);
+// A click while no session listens is refused, with the reason beside the button.
+listening = { sessions: [], home: "home" };
+state.meta = [];
+meters = { ctx: 65, at: iso(0), ctxAt: iso(0) };
+drawMeters(); nodes.meters.children[0].children[0].handlers.click();
+const refused = nodes.meters.children[0].children.map(c => [c.tag, c.className, textOf(c)]);
+listening = { sessions: ["home"], home: "home" };
+drawMeters();
+const listeningAgain = nodes.meters.children[0].children.map(c => textOf(c));
+console.log(JSON.stringify({
+  levels: [39, 40, 69, 70].map(ctx => compactView(null, ctx, now).cls),
+  idle: show(undefined, 20),
+  preparing: show({ request: 1, requestedAt: iso(-1) }, 20),
+  preparingNextRequest: show(Object.assign({}, ready, { request: 4, requestedAt: iso(-1) }), 20),
+  ready: show(ready, 72),
+  hold: show(Object.assign({}, ready, { state: "hold", note: "a run is mid-write" }), 72),
+  readyWhateverTheClocks: show(Object.assign({}, ready, { handledAt: iso(-4), requestedAt: iso(-1) }), 72)[0],
+  readyAfterSmallDrop: show(ready, 58)[0],
+  idleAfterCompaction: show(ready, 57)[0],
+  idleByAge: show(Object.assign({}, ready, { handledAt: iso(-31), requestedAt: iso(-40) }), 72)[0],
+  idleWhenUnanswered: show({ request: 2, handled: 1, requestedAt: iso(-31) }, 72)[0],
+  drawn: drawn.children.map(c => [c.tag, c.className, textOf(c)]),
+  refused, listeningAgain,
+}));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["levels"], ["small compactbtn", "small compactbtn warn", "small compactbtn warn", "small compactbtn bad"])
+        self.assertEqual(result["idle"][:3], ["Compact", "small compactbtn", False])
+        self.assertEqual(result["idle"][4], "")
+        self.assertEqual(result["preparing"][:3], ["Preparing…", "small compactbtn", True])
+        self.assertEqual(result["preparingNextRequest"][0], "Preparing…")
+        how = "In the terminal where this Claude session runs, type /compact and press Enter."
+        self.assertEqual(result["ready"], ["Ready: type /compact", "small compactbtn bad", False, "handoff and memory saved", how + " handoff and memory saved"])
+        self.assertEqual(result["hold"], ["Hold: see note", "small compactbtn bad", False, "a run is mid-write", "a run is mid-write"])
+        # The counters decide: an answer stamped before the request by a clock that runs behind still counts.
+        self.assertEqual(result["readyWhateverTheClocks"], "Ready: type /compact")
+        self.assertEqual(result["readyAfterSmallDrop"], "Ready: type /compact")
+        self.assertEqual(result["idleAfterCompaction"], "Compact")
+        self.assertEqual(result["idleByAge"], "Compact")
+        self.assertEqual(result["idleWhenUnanswered"], "Compact")
+        # The note shows beside the button, not only as its tooltip.
+        self.assertEqual(result["drawn"], [["button", "small compactbtn warn", "Hold: see note"], ["span", "compactnote", "a run is mid-write"]])
+        self.assertEqual(result["refused"], [["button", "small compactbtn warn", "Compact"], ["span", "compactnote", "No session is listening."]])
+        self.assertEqual(result["listeningAgain"], ["Compact"])
+
+    def test_page_sticky_header_choice_and_scroll(self):
+        script = self.meters_script() + """
+const first = storedSticky();
+saveSticky(false); const off = [storedSticky(), stored["board-sticky"]];
+saveSticky(true); const on = [storedSticky(), stored["board-sticky"]];
+console.log(JSON.stringify({ first, off, on,
+  scroll: [centredScroll(1000, 500, 100, 800, 120), centredScroll(1000, 500, 900, 800, 120), centredScroll(0, 500, 100, 800, 0)],
+  shift: [headerShift(120, 150, 900), headerShift(150, 120, 900), headerShift(0, 120, 900), headerShift(120, 0, 900), headerShift(120, 150, 0)] }));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual((result["first"], result["off"], result["on"]), (True, [False, "off"], [True, "on"]))
+        # Centred below a 120 px header; a tall target lands with its top at the header's edge (500 - 380 = 120).
+        self.assertEqual(result["scroll"], [1090, 1380, 150])
+        # The header grew or shrank while sticky and scrolled: the scroll follows. Turning sticky on or off, or a
+        # page at its top, moves nothing.
+        self.assertEqual(result["shift"], [30, -30, 0, 0, 0])
+        page = PAGE.read_text()
+        self.assertIn('<div class="pagehead sticky" id="pageHead">', page)
+        self.assertIn('id="stickyShow"> Keep the header in view', page)
+        self.assertIn("@media (max-width: 520px) { .pagehead.sticky { position: static; }", page)
+        self.assertIn("document.documentElement.style.scrollPaddingTop = height ? height + \"px\" : \"\";", page)
+        self.assertIn("overflow-y: auto; }", page)
+        self.assertNotIn("scrollIntoView", page)
+
 
 class CliTest(BoardTest):
     def test_waiter_wakes_only_for_its_own_cards(self):
@@ -1160,6 +1297,457 @@ class CliTest(BoardTest):
             on_disk = len(list((self.project / ".claude/board/data" / name).glob("*.json")))
             self.assertEqual((served, on_disk), (expected, expected), name)
         print("\n" + result.stdout, end="")
+
+
+def status_line_json(project, session="sess-a", **fields):
+    """A status line input shaped as Claude Code sends it, for a session in the given project folder."""
+    status = {"session_id": session, "cwd": str(project), "workspace": {"current_dir": str(project), "project_dir": str(project)},
+              "model": {"id": "claude-opus-4-5", "display_name": "Opus 4.5"},
+              "context_window": {"used_percentage": 42.4},
+              "rate_limits": {"five_hour": {"used_percentage": 13, "resets_at": 1796745600}, "seven_day": {"used_percentage": 61.2}}}
+    status.update(fields)
+    return status
+
+
+def without_session_id():
+    """This environment without CLAUDE_CODE_SESSION_ID, which a session's shell has and a waiter would send."""
+    return {key: value for key, value in os.environ.items() if key != "CLAUDE_CODE_SESSION_ID"}
+
+
+class MetersFeedTest(BoardTest):
+    """board_meters.py, as the status line runs it."""
+
+    def meters_dir(self, project=None):
+        return (project or self.project) / ".claude" / "board" / "meters"
+
+    def test_writes_only_in_a_project_with_a_board(self):
+        written = board_meters.feed(status_line_json(self.project))
+        self.assertEqual(written, self.meters_dir() / "sess-a.json")
+        no_board = Path(tempfile.mkdtemp(prefix="board-test-"))
+        self.assertIsNone(board_meters.feed(status_line_json(no_board)))
+        self.assertFalse((no_board / ".claude").exists())
+        # workspace.project_dir counts before cwd
+        self.assertIsNotNone(board_meters.feed(dict(status_line_json(self.project, "sess-b"), cwd=str(no_board))))
+        self.assertTrue((self.meters_dir() / "sess-b.json").exists())
+
+    def test_values_and_reset_time(self):
+        before = datetime.now(timezone.utc).replace(microsecond=0)
+        meters = json.loads(board_meters.feed(status_line_json(self.project)).read_text())
+        at = board.parse_time(meters.pop("at"))
+        self.assertEqual(meters, {"session": "sess-a", "ctx": 42.4, "h5": 13, "h5reset": "2026-12-08T16:00:00Z", "d7": 61.2})
+        self.assertTrue(before <= at <= datetime.now(timezone.utc))
+
+    def test_null_numbers_and_no_rate_limits(self):
+        status = status_line_json(self.project, context_window={"used_percentage": None})
+        del status["rate_limits"]
+        meters = json.loads(board_meters.feed(status).read_text())
+        self.assertEqual({key: meters[key] for key in ("ctx", "h5", "h5reset", "d7")}, {"ctx": None, "h5": None, "h5reset": None, "d7": None})
+
+    def test_garbage_exits_0_silently_and_writes_nothing(self):
+        script = SKILL / "board_meters.py"
+        for given in ["not json", "[1, 2]", "", json.dumps(status_line_json(self.project, "../escape"))]:
+            result = subprocess.run([sys.executable, str(script)], input=given, capture_output=True, text=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""), given)
+        self.assertFalse(self.meters_dir().exists())
+        self.assertFalse((self.project / ".claude" / "escape.json").exists())
+
+    def test_two_sessions_two_files(self):
+        board_meters.feed(status_line_json(self.project, "sess-a"))
+        board_meters.feed(status_line_json(self.project, "sess-b", context_window={"used_percentage": 7}))
+        self.assertEqual(sorted(p.name for p in self.meters_dir().iterdir()), ["sess-a.json", "sess-b.json"])
+        self.assertEqual(json.loads((self.meters_dir() / "sess-b.json").read_text())["ctx"], 7)
+
+    def test_a_failed_write_leaves_no_file(self):
+        real_replace = board_meters.os.replace
+
+        def broken(*args):
+            raise OSError("disk full")
+        board_meters.os.replace = broken
+        try:
+            with self.assertRaises(OSError):
+                board_meters.feed(status_line_json(self.project))
+        finally:
+            board_meters.os.replace = real_replace
+        self.assertEqual(list(self.meters_dir().iterdir()), [])
+
+
+class MetersSetupTest(BoardTest):
+    """board.py meters-setup, always with HOME pointed at a temporary folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = Path(tempfile.mkdtemp(prefix="board-home-"))
+        self.assertNotEqual(self.home.resolve(), Path.home().resolve())
+        self.claude = self.home / ".claude"
+        self.settings = self.claude / "settings.json"
+        self.folder = self.claude / "river-board"
+
+    def setup_cli(self, *args, answer=None):
+        return subprocess.run([sys.executable, str(CLI), "--project", str(self.project), "meters-setup", *args], input=answer,
+                              capture_output=True, text=True, timeout=30, env=dict(without_session_id(), HOME=str(self.home)))
+
+    def given_settings(self, text):
+        self.claude.mkdir(parents=True, exist_ok=True)
+        self.settings.write_text(text)
+
+    def dumped(self, text):
+        return json.dumps(json.loads(text), indent=2, ensure_ascii=False) + "\n"
+
+    def backups(self):
+        return sorted(self.claude.glob("settings.json.before-river-board-*"))
+
+    def run_status_line(self, status, cwd=None):
+        """A draw as Claude Code makes it: the exact command written in settings.json, through sh, with HOME set."""
+        command = json.loads(self.settings.read_text())["statusLine"]["command"]
+        return subprocess.run(["sh", "-c", command], input=json.dumps(status).encode(), capture_output=True,
+                              timeout=10, env=dict(without_session_id(), HOME=str(self.home)), cwd=cwd or self.project)
+
+    def setup_in_process(self, undo, change_to):
+        """meters_setup in this process with HOME pointed at the temporary folder. The prompt answers yes, after it has
+        changed settings.json to change_to, as a person editing the file meanwhile would."""
+        def answer(prompt):
+            self.settings.write_text(change_to)
+            return "y"
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}), mock.patch("builtins.input", answer), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(Path.home(), self.home)
+            with self.assertRaises(SystemExit) as stop:
+                board.meters_setup(self.project, undo, False)
+        return str(stop.exception.code)
+
+    def test_no_settings_file(self):
+        result = self.setup_cli("--yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.settings.read_text()), {"statusLine": {"type": "command", "command": board.OUR_COMMAND}})
+        self.assertTrue((self.folder / "board_meters.py").exists() and (self.folder / "statusline.py").exists())
+        self.assertFalse((self.folder / "wrapped.json").exists())
+        self.assertEqual(self.backups(), [])
+        self.assertEqual(self.setup_cli("--undo", "--yes").returncode, 0)
+        self.assertEqual(self.settings.read_text(), self.dumped("{}"))
+
+    def test_settings_without_status_line(self):
+        original = '{"model": "opus", "permissions": {"allow": ["Bash(ls)"]}, "env": {"A": "1"}}'
+        self.given_settings(original)
+        result = self.setup_cli("--yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        after = json.loads(self.settings.read_text())
+        self.assertEqual(list(after), ["model", "permissions", "env", "statusLine"])
+        self.assertEqual(after["statusLine"], {"type": "command", "command": board.OUR_COMMAND})
+        self.assertTrue(self.settings.read_text().endswith("}\n") and '\n  "model": "opus",' in self.settings.read_text())
+        self.assertEqual([b.read_text() for b in self.backups()], [original])
+        self.assertIn("  from: none", result.stdout)
+        self.setup_cli("--undo", "--yes")
+        self.assertEqual(self.settings.read_text(), self.dumped(original))
+
+    def test_existing_status_line_is_wrapped_with_its_keys(self):
+        original = '{"a": 1, "statusLine": {"type": "command", "command": "echo hi", "padding": 2}, "z": [1, {"b": "é"}]}'
+        self.given_settings(original)
+        result = self.setup_cli("--yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        after = json.loads(self.settings.read_text())
+        self.assertEqual(list(after), ["a", "statusLine", "z"])
+        self.assertEqual(after["statusLine"], {"type": "command", "command": board.OUR_COMMAND, "padding": 2})
+        self.assertEqual((after["a"], after["z"]), (1, [1, {"b": "é"}]))
+        self.assertEqual(json.loads((self.folder / "wrapped.json").read_text()), {"type": "command", "command": "echo hi", "padding": 2})
+        self.assertIn(board.OLD_LINE_NOTE, result.stdout)
+        self.assertEqual(len(self.backups()), 1)
+        self.setup_cli("--undo", "--yes")
+        self.assertEqual(self.settings.read_text(), self.dumped(original))
+        self.assertFalse((self.folder / "wrapped.json").exists())
+        self.assertTrue((self.folder / "statusline.py").exists())
+        # Two runs within a second keep two backups.
+        self.assertEqual(len(self.backups()), 2)
+
+    def test_already_set_up_changes_nothing_but_the_scripts(self):
+        self.given_settings('{"statusLine": {"type": "command", "command": "echo hi"}}')
+        self.setup_cli("--yes")
+        settings_before, backups_before = self.settings.read_text(), self.backups()
+        (self.folder / "statusline.py").write_text("old")
+        again = self.setup_cli("--yes")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("set up already", again.stdout)
+        self.assertEqual((self.settings.read_text(), self.backups()), (settings_before, backups_before))
+        self.assertEqual((self.folder / "statusline.py").read_text(), board.STATUS_LINE_SCRIPT)
+        self.assertEqual(json.loads((self.folder / "wrapped.json").read_text())["command"], "echo hi")
+
+    def test_any_spelling_of_ours_is_never_wrapped(self):
+        spellings = ["python3 $HOME/.claude/river-board/statusline.py", "python3 " + str(self.home) + "/.claude/river-board/statusline.py",
+                     board.OUR_COMMAND + " | head -1"]
+        for command in spellings:
+            with self.subTest(command=command):
+                original = json.dumps({"statusLine": {"type": "command", "command": command}})
+                self.given_settings(original)
+                result = self.setup_cli("--yes")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("set up already", result.stdout)
+                self.assertEqual(self.settings.read_text(), original)
+                self.assertFalse((self.folder / "wrapped.json").exists())
+                self.assertEqual(self.run_status_line(status_line_json(self.project)).stdout, b"Opus 4.5 | ctx 42% | 5h 13% | 7d 61%\n")
+        # A wrapped.json left from before that names our own script is dropped.
+        (self.folder / "wrapped.json").write_text(json.dumps({"type": "command", "command": "python3 ~/.claude/river-board/statusline.py"}))
+        result = self.setup_cli("--yes")
+        self.assertIn("Dropped " + str(self.folder / "wrapped.json"), result.stdout)
+        self.assertFalse((self.folder / "wrapped.json").exists())
+
+    def test_marker_stops_a_wrapper_calling_itself(self):
+        self.assertEqual(self.setup_cli("--yes").returncode, 0)
+        # Written by hand: the wrapped command calls the wrapper again. Without the marker this never ends.
+        (self.folder / "wrapped.json").write_text(json.dumps({"command": "python3 \"$HOME/.claude/river-board/statusline.py\"; printf 'after the inner call'"}))
+        result = self.run_status_line(status_line_json(self.project))
+        self.assertEqual((result.stdout, result.returncode), (b"after the inner call", 0))
+        marked = subprocess.run([sys.executable, str(self.folder / "statusline.py")], input=json.dumps(status_line_json(self.project, "marked")).encode(),
+                                capture_output=True, timeout=10, env=dict(without_session_id(), HOME=str(self.home), RIVER_BOARD_STATUSLINE="1"))
+        self.assertEqual((marked.stdout, marked.stderr, marked.returncode), (b"", b"", 0))
+        self.assertFalse((self.project / ".claude/board/meters/marked.json").exists())
+
+    def test_wrapper_errors_print_nothing_and_no_traceback(self):
+        self.assertEqual(self.setup_cli("--yes").returncode, 0)
+        for command, code in [("/nonexistent/statusline.sh", 127), ("printf x\u0000y", 1)]:
+            with self.subTest(command=command):
+                (self.folder / "wrapped.json").write_text(json.dumps({"command": command}))
+                result = self.run_status_line(status_line_json(self.project))
+                self.assertEqual((result.stdout, result.returncode), (b"", code))
+                self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_invalid_json_changes_nothing(self):
+        self.given_settings('{"statusLine": ')
+        result = self.setup_cli("--yes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not a valid JSON object", result.stderr)
+        self.assertEqual(self.settings.read_text(), '{"statusLine": ')
+        self.assertEqual((self.backups(), self.folder.exists()), ([], False))
+
+    def test_answer_no_changes_nothing(self):
+        original = '{"statusLine": {"type": "command", "command": "echo hi"}}'
+        self.given_settings(original)
+        result = self.setup_cli(answer="n\n")
+        self.assertIn("Proceed? [y/N]", result.stdout)
+        self.assertIn("Nothing changed.", result.stdout)
+        self.assertEqual((self.settings.read_text(), self.backups(), self.folder.exists()), (original, [], False))
+        self.assertEqual(self.setup_cli(answer="y\n").returncode, 0)
+        changed = self.settings.read_text()
+        self.assertIn(board.OUR_COMMAND, changed)
+        self.assertIn("Nothing changed.", self.setup_cli("--undo", answer="\n").stdout)
+        self.assertEqual(self.settings.read_text(), changed)
+
+    def test_a_change_while_prompting_is_not_lost(self):
+        self.given_settings('{"a": 1}')
+        self.assertIn("changed while you were answering", self.setup_in_process(False, '{"a": 2}'))
+        self.assertEqual((self.settings.read_text(), self.backups(), self.folder.exists()), ('{"a": 2}', [], False))
+        self.assertEqual(self.setup_cli("--yes").returncode, 0)
+        changed = json.dumps({"a": 3, "statusLine": {"type": "command", "command": board.OUR_COMMAND}})
+        self.assertIn("changed while you were answering", self.setup_in_process(True, changed))
+        self.assertEqual((self.settings.read_text(), len(self.backups())), (changed, 1))
+
+    def test_read_only_settings_or_folder(self):
+        self.given_settings('{"a": 1}')
+        for read_only, mode in [(self.settings, 0o444), (self.claude, 0o555)]:
+            with self.subTest(path=str(read_only)):
+                os.chmod(read_only, mode)
+                try:
+                    result = self.setup_cli("--yes")
+                finally:
+                    os.chmod(read_only, 0o755 if read_only.is_dir() else 0o644)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Cannot write " + str(read_only.resolve()) + ": it is read-only. Nothing was changed.", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual((self.settings.read_text(), self.backups(), self.folder.exists()), ('{"a": 1}', [], False))
+
+    def test_linked_settings_stay_linked_with_their_mode(self):
+        real = self.home / "dotfiles" / "settings.json"
+        real.parent.mkdir()
+        real.write_text('{"a": 1}')
+        os.chmod(real, 0o600)
+        self.claude.mkdir()
+        self.settings.symlink_to(real)
+        self.assertEqual(self.setup_cli("--yes").returncode, 0)
+        self.assertTrue(self.settings.is_symlink())
+        self.assertEqual(json.loads(real.read_text())["statusLine"]["command"], board.OUR_COMMAND)
+        self.assertEqual(real.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(real.parent.iterdir()), [real])
+
+    def test_undo_when_not_set_up(self):
+        original = '{"statusLine": {"type": "command", "command": "echo hi"}}'
+        self.given_settings(original)
+        result = self.setup_cli("--undo", "--yes")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("not set up", result.stdout)
+        self.assertEqual((self.settings.read_text(), self.backups()), (original, []))
+
+    def test_wrapped_status_line_output_unchanged_and_board_fed(self):
+        seen = self.home / "seen.json"
+        command = "cat > \"$HOME/seen.json\"; printf 'mine:  two  spaces\\nsecond line'; exit 3"
+        self.given_settings(json.dumps({"statusLine": {"type": "command", "command": command}}))
+        self.assertEqual(self.setup_cli("--yes").returncode, 0)
+        status = status_line_json(self.project)
+        result = self.run_status_line(status)
+        self.assertEqual((result.stdout, result.returncode), (b"mine:  two  spaces\nsecond line", 3))
+        self.assertEqual(seen.read_bytes(), json.dumps(status).encode())
+        self.assertEqual(json.loads((self.project / ".claude/board/meters/sess-a.json").read_text())["ctx"], 42.4)
+
+    def test_default_line(self):
+        self.assertEqual(self.setup_cli("--yes").returncode, 0)
+        self.assertEqual(self.run_status_line(status_line_json(self.project)).stdout, b"Opus 4.5 | ctx 42% | 5h 13% | 7d 61%\n")
+        partial = status_line_json(self.project, context_window={"used_percentage": None})
+        del partial["rate_limits"]
+        self.assertEqual(self.run_status_line(partial).stdout, b"Opus 4.5\n")
+        self.assertTrue((self.project / ".claude/board/meters/sess-a.json").exists())
+
+    def test_project_settings_note(self):
+        (self.project / ".claude" / "settings.local.json").write_text(json.dumps({"statusLine": {"type": "command", "command": "echo project"}}))
+        result = self.setup_cli("--yes")
+        self.assertIn("Note: " + str(self.project.resolve() / ".claude" / "settings.local.json") + " sets its own statusLine", result.stdout)
+        self.assertNotIn("settings.json sets", result.stdout)
+
+    def test_real_payload_end_to_end(self):
+        """The real setup, a status line draw through the command written in settings, and the board's server reading it."""
+        original = '{"theme": "dark", "statusLine": {"type": "command", "command": "printf \'my own line\'"}}'
+        self.given_settings(original)
+        setup = self.setup_cli("--yes")
+        drawn = self.run_status_line(status_line_json(self.project, "4f6c-real"))
+        self.start_server()
+        meters = self.call("GET", "/api/meters")[1]
+        undo = self.setup_cli("--undo", "--yes")
+        print("\nmeters-setup --yes:\n" + setup.stdout + "statusline.py output: " + drawn.stdout.decode() + "\nGET /api/meters: " + json.dumps(meters)
+              + "\nmeters-setup --undo --yes:\n" + undo.stdout + "settings.json after undo:\n" + self.settings.read_text())
+        self.assertEqual(drawn.stdout, b"my own line")
+        self.assertEqual({key: meters[key] for key in ("ctx", "h5", "h5reset", "d7", "ctxSession", "source")},
+                         {"ctx": 42.4, "h5": 13, "h5reset": "2026-12-08T16:00:00Z", "d7": 61.2, "ctxSession": "newest", "source": "meters/4f6c-real.json"})
+        self.assertEqual(self.settings.read_text(), self.dumped(original))
+
+
+class MetersServerTest(BoardTest):
+    """GET /api/meters."""
+
+    def meters_file(self, name, at, **values):
+        folder = self.project / ".claude" / "board" / ("meters" if name != "meters.json" else "")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / (name if name == "meters.json" else name + ".json")).write_text(json.dumps(dict({"ctx": None, "h5": None, "h5reset": None, "d7": None, "at": at}, **values)))
+
+    def meters(self):
+        status, answer = self.call("GET", "/api/meters")
+        self.assertEqual(status, 200)
+        return answer
+
+    def start_waiter(self, session, claude_id=None):
+        env = without_session_id() if claude_id is None else dict(without_session_id(), CLAUDE_CODE_SESSION_ID=claude_id)
+        waiter = subprocess.Popen([sys.executable, str(CLI), "--project", str(self.project), "wait", "--session", session], stdout=subprocess.PIPE, text=True, env=env)
+        self.processes.append(waiter)
+        self.assertTrue(wait_until(lambda: session in self.call("GET", "/api/ping")[1]["sessions"], 5), "the waiter did not connect")
+        return waiter
+
+    def test_empty_and_one_file(self):
+        self.start_server()
+        self.assertEqual(self.meters(), {})
+        self.meters_file("a", "2026-12-08T10:00:00Z", ctx=30, h5=10, h5reset="2026-12-08T12:00:00Z", d7=20)
+        self.assertEqual(self.meters(), {"ctx": 30, "h5": 10, "h5reset": "2026-12-08T12:00:00Z", "d7": 20, "at": "2026-12-08T10:00:00Z",
+                                         "ctxAt": "2026-12-08T10:00:00Z", "ctxSession": "newest", "source": "meters/a.json"})
+
+    def test_newest_for_quotas_home_file_for_context(self):
+        self.start_server()
+        self.meters_file("a", "2026-12-08T10:00:00Z", ctx=30, h5=10, d7=20)
+        self.meters_file("b", "2026-12-08T10:05:00Z", ctx=50, h5=11, d7=21)
+        self.assertEqual({k: self.meters()[k] for k in ("ctx", "h5", "d7", "at", "ctxSession")}, {"ctx": 50, "h5": 11, "d7": 21, "at": "2026-12-08T10:05:00Z", "ctxSession": "newest"})
+        # A waiter with no id, and another session's waiter with id a: still the newest file's context.
+        plain = self.start_waiter("home")
+        self.start_waiter("other", "a")
+        self.assertEqual(self.meters()["ctx"], 50)
+        plain.kill()
+        plain.wait()
+        self.assertTrue(wait_until(lambda: "home" not in self.call("GET", "/api/ping")[1]["sessions"], 15), "the first waiter still counts")
+        # The home session's waiter sends id a: the context comes from a's file and its time, the quotas still from the newest.
+        self.start_waiter("home", "a")
+        self.assertEqual({k: self.meters()[k] for k in ("ctx", "h5", "d7", "at", "ctxAt", "ctxSession", "source")},
+                         {"ctx": 30, "h5": 11, "d7": 21, "at": "2026-12-08T10:05:00Z", "ctxAt": "2026-12-08T10:00:00Z", "ctxSession": "home", "source": "meters/a.json"})
+
+    def test_home_id_survives_a_server_restart(self):
+        server = self.start_server()
+        self.meters_file("a", "2026-12-08T10:00:00Z", ctx=30)
+        self.meters_file("b", "2026-12-08T10:05:00Z", ctx=50)
+        waiter = self.start_waiter("home", "a")
+        waiter.kill()
+        waiter.wait()
+        server.kill()
+        server.wait()
+        self.start_server()
+        self.assertEqual(self.call("GET", "/api/ping")[1]["waiters"], 0)
+        self.assertEqual({k: self.meters()[k] for k in ("ctx", "ctxSession")}, {"ctx": 30, "ctxSession": "home"})
+
+    def test_old_file_counts_and_broken_files_are_skipped(self):
+        self.start_server()
+        self.meters_file("a", "2026-12-08T10:00:00Z", ctx=30, h5=10, d7=20)
+        self.meters_file("meters.json", "2026-12-08T10:10:00Z", ctx=60, h5=12, d7=22)
+        (self.project / ".claude/board/meters/broken.json").write_text("{")
+        (self.project / ".claude/board/meters/no-time.json").write_text(json.dumps({"ctx": 99, "h5": 99, "d7": 99}))
+        (self.project / ".claude/board/meters/text.json").write_text(json.dumps({"ctx": "99", "h5": True, "d7": 99, "at": "2026-12-08T09:00:00Z"}))
+        self.assertEqual(self.meters(), {"ctx": 60, "h5": 12, "h5reset": None, "d7": 22, "at": "2026-12-08T10:10:00Z",
+                                         "ctxAt": "2026-12-08T10:10:00Z", "ctxSession": "newest", "source": "meters.json"})
+        (self.project / ".claude/board/meters.json").unlink()
+        (self.project / ".claude/board/meters/a.json").unlink()
+        # Never a number from a value that is not one.
+        self.assertEqual({k: self.meters()[k] for k in ("ctx", "h5", "d7")}, {"ctx": None, "h5": None, "d7": 99})
+
+    def test_auth_as_other_reads(self):
+        self.start_server()
+        for token in ["wrong", ""]:
+            self.assertEqual(self.call("GET", "/api/meters", token=token)[0], 403)
+        self.assertEqual(self.call("GET", "/api/meters", headers={"Origin": "http://localhost:3000"})[0], 403)
+        self.assertTrue(self.call("GET", "/api/ping")[1]["board"].endswith("skills/board/board.py"))
+
+
+class CompactWakeTest(BoardTest):
+    """The page's Compact button wakes the home session's waiter."""
+
+    def start_waiter(self, session):
+        waiter = subprocess.Popen([sys.executable, str(CLI), "--project", str(self.project), "wait", "--session", session], stdout=subprocess.PIPE, text=True, env=without_session_id())
+        self.processes.append(waiter)
+        self.assertTrue(wait_until(lambda: session in self.call("GET", "/api/ping")[1]["sessions"], 5), "the waiter did not connect")
+        return waiter
+
+    @unittest.skipUnless(NODE, "needs node to run the page's code")
+    def test_a_click_ends_the_home_waiter_only(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test"}},
+                   {"op": "set", "collection": "meta", "doc_id": "compact", "data": {"request": 4, "handled": 4, "state": "ready", "note": "earlier"}})
+        home, other = self.start_waiter("home"), self.start_waiter("other")
+        # The page's own click handler, through the stand-in, against this server.
+        script = PageCodeTest.NODE_PRELUDE + """
+globalThis.fetch = (path, options) => realFetch(base + path, options);
+eval(fs.readFileSync(standInPath, "utf8"));
+(async () => {
+  const state = { db: await window.claude.use("db") };
+  eval(""" + json.dumps(page_function("counter") + "\n" + page_function("requestCompact")) + """);
+  const button = { disabled: false, textContent: "Compact" };
+  await requestCompact(button);
+  console.log(JSON.stringify({ label: button.textContent, disabled: button.disabled }));
+})();
+"""
+        self.assertEqual(self.run_node(script), {"label": "Preparing…", "disabled": True})
+        compact = self.call("GET", "/api/docs/meta/compact")[1]["data"]
+        self.assertEqual((compact["request"], compact["handled"]), (5, 4))
+        output, _ = home.communicate(timeout=10)
+        self.assertEqual(home.returncode, 0)
+        self.assertEqual(output.splitlines(), ["A compact is requested. echoReplies: off.", json.dumps({"compact": True, "request": 5, "requestedAt": compact["requestedAt"]})])
+        time.sleep(1)
+        self.assertIsNone(other.poll(), "another session's waiter woke for the compact request")
+
+    def test_handled_or_old_requests_keep_waiting_and_status_says_so(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "meta", "doc_id": "compact", "data": {"request": 2, "requestedAt": utc_in(-60), "handled": 2, "handledAt": utc_in(-30), "state": "ready"}})
+        waiter = self.start_waiter("home")
+        time.sleep(1.5)
+        self.assertIsNone(waiter.poll(), "the waiter woke for a request already handled")
+        self.assertNotIn("compact", self.cli("status").stdout)
+        # An open request older than 30 minutes is dropped, not acted on.
+        old = utc_in(-31 * 60)
+        self.write({"op": "update", "collection": "meta", "doc_id": "compact", "data": {"request": 3, "requestedAt": old}})
+        time.sleep(1.5)
+        self.assertIsNone(waiter.poll(), "the waiter woke for an old request")
+        self.assertIn("An old compact request was dropped (request 3, " + old + "). Do not act on it.", self.cli("status").stdout)
+        fresh = utc_in(0)
+        self.write({"op": "update", "collection": "meta", "doc_id": "compact", "data": {"request": 4, "requestedAt": fresh}})
+        self.assertIn("A compact is requested (request 4, since " + fresh + ").", self.cli("status").stdout)
+        self.assertNotIn("compact", self.cli("status", "--session", "other").stdout)
+        self.assertEqual(waiter.wait(timeout=10), 0)
 
 
 if __name__ == "__main__":

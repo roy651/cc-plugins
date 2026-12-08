@@ -42,8 +42,15 @@ stream to it. You answer on it, per item.
 - **Colour palettes**: Slate, Paper, Ocean or Contrast, each with a light and a dark set, chosen in the cog per viewer.
 - **A time zone per viewer** in the cog: UTC by default, this device's zone, or any name such as `Europe/Berlin`.
 - **Times in card text** written as `HH:MM UTC` show in your zone, with the written time on hover.
-- **Session meters** in the header: the session's context window, 5 hour quota and 7 day quota, as your status line
-  shows them, if you add one line to your status line script (see below).
+- **Session meters** in the header: the session's context window, 5 hour quota (blue) and 7 day quota (pink), as your
+  status line shows them, after you run one setup command once (see below). Until then the header says "Meters off"
+  and its tooltip gives the command.
+- **A header that stays in view**: the title row down to the line with the collapse buttons stays at the top while
+  you scroll ("Keep the header in view" in the cog, on by default, off on a narrow window).
+- **A Compact button** left of the context meter, yellow from 40 percent and red from 70: it asks Claude to save the
+  project's state (handoff, memory, cards) first. It never types anything. When it shows "Ready: type /compact", the
+  page says beside it: In the terminal where this Claude session runs, type /compact and press Enter. "Hold: see
+  note" means Claude found a gap, and the note says which. With no session listening it says so and asks nothing.
 
 ## How it works
 
@@ -97,19 +104,39 @@ fresh snapshot of it and loads it into the local board. The old page is left as 
 
 ## Session meters
 
-The page cannot read the session's context window or quotas. Your status line receives them on every draw, so one
-line in your status line script copies them to a file in the project, and Claude copies that file to the board with
-its next board write. The line assumes the script holds the status line's JSON in `$input` and that `jq` is
-installed. It writes only in a project that has a board (`.claude/board.json`), never changes the script's exit
-status, and leaves no half-written file:
+Claude Code gives the context window and the quotas only to your status line command. Run this once, from any
+folder (the page's "Meters off" tooltip shows the exact path):
 
-```bash
-{ d=$(jq -r '.workspace.project_dir // .cwd // empty' <<<"$input"); f="$d/.claude/board/meters"; [ -n "$d" ] && [ -f "$d/.claude/board.json" ] && { mkdir -p "$d/.claude/board" && jq -c '{ctx: .context_window.used_percentage, h5: .rate_limits.five_hour.used_percentage, h5reset: (.rate_limits.five_hour.resets_at | if type == "number" then floor | todate else null end), d7: .rate_limits.seven_day.used_percentage, at: (now | floor | todate)}' <<<"$input" > "$f.tmp" && mv "$f.tmp" "$f.json" || rm -f "$f.tmp"; }; } 2>/dev/null || true
+```
+python3 <plugin folder>/skills/board/board.py meters-setup
 ```
 
-Two sessions in one project write the same file: the last draw wins, so the meters may show the other session's
-numbers. The page shows how old the numbers are and greys them out after 30 minutes. Without the line the header
-shows no meters.
+What it changes, after it shows you the change and asks `Proceed? [y/N]` (`--yes` skips the question):
+
+- It writes `~/.claude/river-board/board_meters.py` and `~/.claude/river-board/statusline.py`, and makes a backup
+  `~/.claude/settings.json.before-river-board-<time>` first.
+- In `~/.claude/settings.json` it sets `statusLine` to `python3 ~/.claude/river-board/statusline.py`. If you already
+  have a status line, it keeps its other keys and saves your command in `~/.claude/river-board/wrapped.json`. The
+  new script runs your command with the same input and prints its output unchanged. Without one, it prints a plain
+  line: model, `ctx`, `5h`, `7d`.
+- At every draw, in a project with a board (`.claude/board.json`), it writes the numbers to
+  `.claude/board/meters/<session id>.json`. The board's server reads them. No `jq` is needed.
+
+The wrapped command runs through `/bin/sh`, so a status line written as inline zsh- or bash-only syntax should be
+moved into a script file first (a script path with a shebang works unchanged).
+
+`board.py meters-setup --undo` puts your previous status line back (or removes `statusLine` if you had none) and
+removes `wrapped.json`. The scripts and the backups stay.
+
+A project's own `.claude/settings.json` or `.claude/settings.local.json` with a `statusLine` wins over yours, so
+the board is not fed in that project. The setup prints a note when the current folder has one.
+
+If you added the jq line of an older version to your status line script (it contains `.claude/board/meters`), you
+can delete it after the setup. The board reads its file too until you do.
+
+The quotas come from the newest draw of any session in the project, the context window from the home session's
+own draws (else from the most recent session's, which its tooltip then says). The page shows how old the numbers
+are and greys each meter out after 30 minutes.
 
 ## Files
 
@@ -119,6 +146,7 @@ shows no meters.
 | `skills/board/board.html` | The page: a generic renderer, served as it is |
 | `skills/board/board_server.py` | The local server: serves the page, keeps the documents as files, sends live updates |
 | `skills/board/board.py` | The session's command line: reads, writes, the waiter, status, new cards, checks, snapshot, restore |
+| `skills/board/board_meters.py` | The meters' feed: the status line passes its input to it, and it writes the numbers for the board's server |
 | `skills/board/snapshot.py` | Writes the md files, and the snapshot of a claude.ai board when one is moved here |
 | `commands/board.md` | The `/board` command |
 | `tests/test_board.py` | Tests for the server and `board.py`: `python3 -m unittest discover -s tests` |

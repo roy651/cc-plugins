@@ -21,6 +21,9 @@ Usage: python3 board.py [--project <folder>] <command> ...
                                 makes a card with the next card number
   check [--session <name>]      the checks of the skill's "Before a report" that need no judgement
   snapshot                      writes open.md, archived.md and snapshot.json into .claude/board/
+  mirror [--off]                writes the read-only copy for claude.ai to .claude/board/mirror/index.html and prints
+                                {"path", "hash", "changed", "cards", "asks"}; --off writes the switched-off page.
+                                It never publishes and never writes meta/mirror
   restore <snapshot.json>       loads a snapshot into a board that has no cards and no items
   meters-setup [--undo] [--yes] run once by the person: makes the status line feed the board's meters (see
                                 "Session meters" in the skill); --undo puts the previous status line back
@@ -29,8 +32,8 @@ Usage: python3 board.py [--project <folder>] <command> ...
                                 makes this folder work on the board of <folder>, as the session <name>
 
 The project folder defaults to the current folder. In a folder that joined another folder's board, every command
-but meters-setup works on that board. Every command but meters-setup, boards and join starts the server when it is
-not running, and restarts it when it runs an older version of the plugin.
+but meters-setup works on that board. Every command but meters-setup, boards, join and mirror starts the server when
+it is not running, and restarts it when it runs an older version of the plugin. mirror reads the data files.
 """
 
 import argparse
@@ -48,6 +51,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
+import mirror
 import snapshot
 from board_server import parkable, plugin_version, registry_dir
 
@@ -419,14 +423,24 @@ def compact_request(board, session, home):
     return compact if compact and not is_old_request(compact) else None
 
 
+def mirror_request(board, session, home):
+    """meta/mirror when the person ticked or cleared the read-only copy in the cog and the home session has not acted
+    on it yet: `wanted` differs from `handledWanted` (absent counts as false), else None. Only the home session is
+    asked."""
+    copy = next((m for m in board["meta"] if m["id"] == "mirror"), {})
+    if session != home or (copy.get("wanted") is True) == (copy.get("handledWanted") is True):
+        return None
+    return copy
+
+
 def wake_reasons(board, session, home, versions):
-    """(board, replies, due cards, compact request, versions) when a reply waits, a parked card is due or a compact is
-    requested, else None."""
+    """(board, replies, due cards, compact request, mirror request, versions) when a reply waits, a parked card is
+    due, a compact is requested or the read-only copy was switched on or off, else None."""
     if not all(collection in board for collection in ("meta", "streams", "items")):
         return None
     replies, due = waiting_replies(board, session, home), due_cards(board, session, home, utc_now())
-    compact = compact_request(board, session, home)
-    return (board, replies, due, compact, versions) if replies or due or compact else None
+    compact, copy = compact_request(board, session, home), mirror_request(board, session, home)
+    return (board, replies, due, compact, copy, versions) if replies or due or compact or copy else None
 
 
 class NameTaken(Exception):
@@ -505,12 +519,12 @@ def wait(folder, session):
         if result is None:
             print("The session that started this waiter is gone. Nothing to read.")
             sys.exit(2)
-        board, replies, due, compact, versions = result
-        print_wake(meta_board(board), replies, due, compact, versions)
+        board, replies, due, compact, copy, versions = result
+        print_wake(meta_board(board), replies, due, compact, copy, versions)
         return
 
 
-def print_wake(meta, replies, due, compact, versions):
+def print_wake(meta, replies, due, compact, copy, versions):
     echo = "on" if meta.get("echoReplies") is True else "off"
     counts = []
     if replies:
@@ -519,6 +533,8 @@ def print_wake(meta, replies, due, compact, versions):
         counts.append(str(len(due)) + (" parked card is due." if len(due) == 1 else " parked cards are due."))
     if compact:
         counts.append("A compact is requested.")
+    if copy:
+        counts.append("The mirror is requested." if copy.get("wanted") is True else "The mirror is switched off.")
     print(" ".join(counts) + " echoReplies: " + echo + ".")
     if compact:
         print(json.dumps({"compact": True, "request": compact.get("request"), "requestedAt": compact.get("requestedAt")}))
@@ -737,6 +753,26 @@ def write_snapshot(server, project):
     (folder / "snapshot.json").write_text(json.dumps(saved, indent=2, ensure_ascii=False), encoding="utf-8")
     counts = ", ".join(name + " " + str(len(docs)) for name, docs in collections.items())
     print("Wrote open.md (" + str(len(open_cards)) + " cards), archived.md (" + str(len(archived_cards)) + " cards) and snapshot.json (" + counts + ") in " + str(folder) + ".")
+
+
+def write_mirror(project, off):
+    """Writes the read-only copy, or with off the switched-off page, from the data files, and prints one JSON line.
+    `changed` compares the hash with meta/mirror.hash, which only the session writes, after it published. A folder
+    with no board is refused, so an empty copy is never written for it."""
+    data_dir = board_dir(project) / "data"
+    if not (project / ".claude" / "board.json").is_file() or not data_dir.is_dir():
+        sys.exit("No board in " + str(project) + ": it has no .claude/board.json or no .claude/board/data. Nothing was written.")
+    now = utc_now()
+    if off:
+        page, digest = mirror.build_off(data_dir, now)
+        cards = asks = 0
+    else:
+        page, digest, cards, asks = mirror.build(data_dir, now)
+    path = board_dir(project) / "mirror" / "index.html"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(page, encoding="utf-8")
+    stored = next((m for m in mirror.read_data(data_dir)["meta"] if m["id"] == "mirror"), {}).get("hash")
+    print(json.dumps({"path": str(path), "hash": digest, "changed": digest != stored, "cards": cards, "asks": asks}))
 
 
 def restore(server, snapshot_path):
@@ -1052,6 +1088,7 @@ def parse_arguments():
     card.add_argument("--owner")
     commands.add_parser("check").add_argument("--session")
     commands.add_parser("snapshot")
+    commands.add_parser("mirror").add_argument("--off", action="store_true")
     commands.add_parser("restore").add_argument("file")
     setup = commands.add_parser("meters-setup")
     setup.add_argument("--undo", action="store_true")
@@ -1079,6 +1116,9 @@ def main():
         wait(project, args.session)
         return
     project, default_session = board_folder(project)
+    if args.command == "mirror":
+        write_mirror(project, args.off)
+        return
     server = connect(project)
     home = pointer(project).get("session")
 

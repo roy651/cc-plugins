@@ -38,6 +38,7 @@ writes them by hand. It needs `python3` and a browser on this machine. The page 
 | `check [--session <name>]` | The checks of "Before a report" that need no judgement. |
 | `snapshot` | Writes `open.md`, `archived.md` and `snapshot.json` (see "Snapshot"). |
 | `restore <snapshot.json>` | Loads a snapshot into a board that has no cards and no items. |
+| `mirror [--off]` | Writes the read-only copy for claude.ai to `.claude/board/mirror/index.html` and prints one JSON line: `path`, `hash`, `changed`, `cards`, `asks` (see "Read-only copy on claude.ai"). `--off` writes the switched-off page. Reads the data files, starts no server, publishes nothing. |
 | `boards` | The person's other boards on this machine, one JSON line each: `project`, `title`, `session` (its home session), `running`. Starts no server. |
 | `join <folder> --session <name>` | Makes this folder work on the board of `<folder>`, as the session `<name>` (see "Open a board"). Starts no server. |
 
@@ -101,7 +102,8 @@ On `/board` in a session that has not used the board yet, or when the person say
    the cards as "Card numbers" says.
 5. Start the waiter (see "Wake-up").
 6. Handle the overdue parked cards (`OVERDUE` in `status`) before anything else, as "Parked cards" says. Then
-   handle the answered items as "Reading replies" says.
+   handle the answered items as "Reading replies" says. While `meta/mirror.wanted` is true, keep the copy current as
+   "Read-only copy on claude.ai" says.
 7. Say in the chat, in a few lines, what is waiting: the items open for the person per card, the replies you just
    handled, and any card that looks stale (see "Before a report").
 
@@ -121,6 +123,9 @@ folder as a background command (the Bash tool with `run_in_background`). `<name>
   pin the `dueHandled` stamp with. Replies and due cards may come in one output.
 - The home session's waiter also ends when the person presses Compact on the page (see "Compact request"). A
   request not handled yet ends it at once, so write `handled` first.
+- The home session's waiter also ends when the person ticks or clears "Publish a read-only copy to claude.ai" in the
+  cog, with `The mirror is requested.` or `The mirror is switched off.` (see "Read-only copy on claude.ai"). A wish
+  not handled yet ends it at once, so write `handledWanted` before starting it again.
 - Handle the due cards as "Parked cards" says and the replies as "Reading replies" says, then start the waiter
   again. Replies still unread and due cards not yet stamped end it at once, so stamp `seenAt` and `dueHandled`
   first.
@@ -233,6 +238,61 @@ An open request older than 30 minutes is not acted on: the waiter does not wake 
 "An old compact request was dropped". Leave it as it is. The session cannot start a compaction itself. After the
 compaction, "Resume a board" covers the session.
 
+## Read-only copy on claude.ai
+
+The person can tick "Publish a read-only copy to claude.ai" in the cog, off by default. The page then writes
+`meta/mirror.wanted` (`true` or `false`) and `wantedAt`, and nothing else. An absent `meta/mirror` means off. The copy
+is one private page on the person's claude.ai account, to read on a phone: the board's title, the time it was
+written, and every card that is not done and not archived, with its state, news, next, what a parked card waits on
+and its due time, its findings, and its open items with their recommendation and their options as a lettered list.
+It holds no transcript, closed item, log, pin or archived card. It is a copy for reading: the local board stays the
+only store, and the person answers by typing to the session. The copy is private to the person's claude.ai account;
+the session cannot change who sees it.
+
+Only the home session acts on it, and only its waiter wakes for it. A joined session's page shows the box and the
+chip too, but the joined session leaves `meta/mirror` and the publishing to the home session.
+
+- `The mirror is requested.` (`wanted` is true, `handledWanted` is not):
+  1. Run `board.py mirror`. It writes `.claude/board/mirror/index.html` and prints one JSON line: `path`, `hash` (of
+     the card content, not of the time), `changed` (the hash differs from `meta/mirror.hash`), `cards` and `asks`. It
+     never publishes and never writes `meta/mirror`. It refuses, with a non-zero exit and nothing written, a folder
+     that has no board. A result with `cards` 0 while the board has open cards is not published: handle it as a
+     refusal (below).
+  2. Never put a token, key or secret on the copy. Read the file's card text for one. If a card's text holds one,
+     publish nothing and handle it as a refusal (below), with an `error` that names the card.
+  3. Publish the file at `path` as a private artifact, with the publishing tool that takes a file path. With a
+     non-empty `slug` in `meta/mirror`: republish that artifact, with the stored `version` as the version it
+     replaces. Without one: first look in your artifact list for an artifact of your own titled `<board title>
+     (copy)` and republish that one, with its live version; only when there is none, create a new artifact with that
+     title.
+  4. Update `meta/mirror` with `state` `published`, the `url`, `slug` and `version` the publish returned,
+     `publishedAt` (ISO UTC now), the `hash` from step 1, `handledWanted` `true` and `handledAt`. The page's header
+     then shows a red "published" chip beside the title that opens `url`. Until then it shows a muted "publishing".
+- Only while `wanted` is true and `state` is `published`: before ending any turn in which you wrote to the board, run
+  `board.py mirror`, and publish again (step 3, then step 4) only when `changed` is true.
+- A republish rejected because the stored `version` is no longer the live one: read the artifact's live version once
+  with the artifact tool and retry once with it. When the artifact is gone or deleted, or the retry is rejected too:
+  update `meta/mirror` with `slug`, `url` and `version` empty (`""`), and handle it as a refusal. The next tick of the
+  box then makes a new artifact.
+- `The mirror is switched off.` (`wanted` is false, `handledWanted` is true): with a non-empty `slug`, run `board.py
+  mirror --off`, publish that file over the stored `slug` and `version`, then update `meta/mirror` with `state`
+  `off`, the new `version`, `publishedAt`, `hash`, `handledWanted` `false` and `handledAt`. The switched-off page
+  holds the title and one sentence, no card text. Do not delete the artifact. With no `slug` (nothing was ever
+  published), publish nothing: only update `meta/mirror` with `state` `off`, `handledWanted` `false` and `handledAt`.
+- A refusal (publishing refused, no publishing tool in this session, a secret in a card's text, an empty copy, an
+  artifact that is gone): update `meta/mirror` with `state` `off`, an `error` text, `handledWanted` equal to `wanted`
+  and `handledAt`, and tell the person in one line. Do not retry: no publish and no refresh runs until the person
+  clears the box and ticks it again. The chip then reads "not published", with the error as its tooltip.
+- The person answers from the phone by typing to the session the card number and the option's letter, for example
+  `W35 A`. On a card that shows two or more asks, the copy numbers them ("Ask 1", "Ask 2"), and the answer names the
+  ask between the two: `W36 2 A`. An ask without options is answered in words: `W36 2 done`, or `W35 done` on a card
+  with one ask. When an answer does not name an ask on a card that has several, ask the person which one instead of
+  guessing. Record the answer on the board as theirs (on the item: `choice` as the option's text, `reply` with their
+  words when they wrote more, `repliedAt` and `status` `answered`; and a `talk` line of kind `chat`), then act as
+  "Reading replies" says.
+- Limit: the copy refreshes only at the end of the home session's turns. Cards a joined session writes, and changes
+  made in the cog, reach it at the home session's next turn. The chip's tooltip gives the time of the copy.
+
 ## Snapshot
 
 `/board snapshot` runs `board.py snapshot`. It writes three files into `.claude/board/` in the home folder (the
@@ -292,6 +352,7 @@ change.
 |---|---|---|
 | `meta` | `board` | `title`, `clocks`: up to four `{label, utcHour}` shown as countdowns in the header (see "Countdowns"), `lastNo`: the last card number given (see "Card numbers"), and `echoReplies`: `true` or `false`, set by the person in the cog (see "Reading replies") |
 | `meta` | `compact` | `request` (a counter, one up per press) and `requestedAt`, written by the page's Compact button; `handled` (the request number answered), `handledAt`, `ctxAtReady`, `state` (`ready` or `hold`) and `note`, written by the home session (see "Compact request") |
+| `meta` | `mirror` | `wanted` (`true` or `false`) and `wantedAt`, written by the page's cog; `state` (`published` or `off`), `url`, `slug`, `version`, `publishedAt`, `hash`, `handledWanted` (the `wanted` value last acted on), `handledAt` and, when publishing failed, `error`, written by the home session (see "Read-only copy on claude.ai") |
 | `streams` | one per work stream, a short stable id | `no` (the card number, see "Card numbers"), `order`, `title`, `state`, `summary`, `news`, `running`, `blocked`, `next`, `blocks`, `updated`, `updatedAt`, `archived`, on a parked card `waitingOn`, `due`, `atDue` and `dueHandled` (see "Parked cards"), and optional `readAt` (marks the card read up to that time) and `owner` (the name of the session that owns the card) |
 | `items` | one per thing that needs the person | `order`, `stream`, `kind`, `title`, `blocks`, `options`, `recommend`, `status`, `askedBy`, `answer`, `seenAt`, `updated` (short time text beside the title). The page writes `choice`, `reply`, `repliedAt` |
 | `talk` | one per line of a stream's transcript | `stream`, `item`, `who` (`you` or `claude`), `kind`, `text`, `at` |
@@ -429,7 +490,9 @@ The page sends Claude no requests. In the cog the person can:
 
 - change the title and the countdowns, which the page writes to `meta/board` itself, each with a `log` line (see
   "Change the title" and "Countdowns");
-- set "Echo my replies in the chat", which the page writes as `meta/board.echoReplies` (see "Reading replies").
+- set "Echo my replies in the chat", which the page writes as `meta/board.echoReplies` (see "Reading replies");
+- tick "Publish a read-only copy to claude.ai", which the page writes as `meta/mirror.wanted` (see "Read-only copy on
+  claude.ai").
 
 The theme, the colours, the size, the width, the time zone, the log choice, "Keep the header in view" (on by
 default: the header stays at the top while the page scrolls) and "Alerts" stay in the viewer's browser and never
@@ -464,7 +527,8 @@ Several sessions may work behind one board, each on its own cards.
   It leaves the other cards as they are, with no `seenAt` stamp, so their owner still sees the replies as new.
 - A card whose owner is not running is handled by nobody. Its replies wait until the home session takes the card
   over, which it does only with the person's word, by writing its own name as the card's `owner`.
-- Title and countdown changes from the chat, restores and moves are for the home session only.
+- Title and countdown changes from the chat, restores, moves and the read-only copy on claude.ai are for the home
+  session only.
 
 ## Clerk work
 
@@ -489,8 +553,8 @@ Routine board work leaves the main model:
 ## Move a claude.ai board here
 
 A pointer with a `url` and no `mode` names a board published on claude.ai by an older version of this plugin. Ask
-the person before moving it. This is the only section that uses the claude.ai tools, and only the home session
-runs it.
+the person before moving it. This section and "Read-only copy on claude.ai" are the only ones that use the claude.ai
+tools, and only the home session runs them.
 
 1. Take a fresh snapshot of the old board. Read each collection (`meta`, `streams`, `items`, `talk`, `log`,
    `reads`, `pins`) with `ArtifactData` `list`, `query.limit` 1000 and `out_dir` set to one new empty folder in your

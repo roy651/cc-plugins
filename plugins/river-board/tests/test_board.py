@@ -486,6 +486,34 @@ eval(fs.readFileSync(standInPath, "utf8"));
 """
         self.assertEqual(self.run_node(script), {"no": 7, "raced": True})
 
+    def test_page_mirror_box_writes_wanted_only(self):
+        self.start_server()
+        session_fields = {"state": "published", "url": "https://claude.ai/artifact/abc", "slug": "abc", "version": "v1", "hash": "h", "handledWanted": True}
+        script = self.NODE_PRELUDE + """
+const bodies = [];
+globalThis.fetch = (path, options) => { if (options && options.method === "POST") bodies.push(JSON.parse(options.body)); return realFetch(base + path, options); };
+eval(fs.readFileSync(standInPath, "utf8"));
+(async () => {
+  const state = { db: await window.claude.use("db") };
+  eval(""" + json.dumps(page_function("setMirrorWanted")) + """);
+  await setMirrorWanted(true);
+  const first = await (await realFetch(base + "/api/docs/meta/mirror", { headers: { "X-Board-Token": process.argv[4] } })).json();
+  await realFetch(base + "/api/write", { method: "POST", headers: { "Content-Type": "application/json", "X-Board-Token": process.argv[4] },
+    body: JSON.stringify({ writes: [{ op: "update", collection: "meta", doc_id: "mirror", data: JSON.parse(process.argv[5]) }] }) });
+  await setMirrorWanted(false);
+  const second = await (await realFetch(base + "/api/docs/meta/mirror", { headers: { "X-Board-Token": process.argv[4] } })).json();
+  console.log(JSON.stringify({ written: bodies.map(b => b.writes.map(w => [w.op, Object.keys(w.data).sort()])), first: first.data, second: second.data }));
+})();
+"""
+        result = self.run_node(script, self.info["token"], json.dumps(session_fields))
+        # Each of the page's writes holds wanted and wantedAt and nothing else: a set first, then an update.
+        self.assertEqual(result["written"], [[["set", ["wanted", "wantedAt"]]], [["update", ["wanted", "wantedAt"]]]])
+        self.assertEqual(sorted(result["first"]), ["wanted", "wantedAt"])
+        self.assertIs(result["first"]["wanted"], True)
+        # The update keeps what the session wrote.
+        self.assertEqual(result["second"], dict(session_fields, wanted=False, wantedAt=result["second"]["wantedAt"]))
+        self.assertNotEqual(result["second"]["wantedAt"], result["first"]["wantedAt"])
+
     def test_page_listening_follows_home_and_resets_on_error(self):
         self.start_server()
         script = self.NODE_PRELUDE + """
@@ -1067,9 +1095,9 @@ console.log(JSON.stringify({ defaults, kept, bad, refused, storedAfterRefused: s
         """The page's two header rows with the stand-in document grown by what they use: elements found by id and
         moved between parents, a class list, storage, and the board state the need-you count reads."""
         page = PAGE.read_text()
-        consts = [line for line in page.splitlines() if line.startswith("const FIT_STEPS")]
+        consts = [line for line in page.splitlines() if line.startswith(("const FIT_STEPS", "const NOBODY_LISTENS", "let mirrorRefused"))]
         names = ["pad", "nextUtc", "untilUtc", "boardMeta", "boardTitle", "lastChange", "drawLastChange", "tick", "placeTools", "fitHeader", "facts",
-                 "unseen", "sessionStatus", "renderBar", "waits", "setAlerts"]
+                 "unseen", "sessionStatus", "renderBar", "waits", "setAlerts", "mirrorDoc", "mirrorView", "drawMirror"]
         return self.page_helpers(page) + """
 globalThis.window = globalThis;
 const nodes = {};
@@ -1081,6 +1109,7 @@ const plainAppend = FakeNode.prototype.append;
 FakeNode.prototype.append = function (...n) { for (const c of n) if (c instanceof FakeNode && c.tag !== "#fragment") detach(c); plainAppend.apply(this, n); };
 FakeNode.prototype.insertBefore = function (n, ref) { detach(n); n.parent = this; this.children.splice(this.children.indexOf(ref), 0, n); };
 FakeNode.prototype.replaceChildren = function (...n) { this.children = []; this.append(...n); };
+FakeNode.prototype.removeAttribute = function (name) { delete this[name]; };
 Object.defineProperty(FakeNode.prototype, "parentElement", { get() { return this.parent || null; } });
 Object.defineProperty(FakeNode.prototype, "classList", { get() {
   const n = this, list = () => n.className.split(" ").filter(Boolean);
@@ -1320,6 +1349,65 @@ console.log(JSON.stringify({
         self.assertIn(".pill.running { background: var(--accent-soft); color: var(--accent); }", page)
         self.assertIn('const FIT_STEPS = ["noml", "noclock", "wrapall"];', page)
         self.assertNotIn("Claude reads replies at its next turn", page)
+
+    def test_page_mirror_chip(self):
+        script = self.header_script() + """
+applyZone("UTC");
+top.scrollWidth = top.clientWidth = 1000; title.scrollWidth = title.clientWidth = 200;
+const chip = () => { const c = nodes.mirrorChip; return [c.hidden, c.className, textOf(c), c.title, c.href || "", c.target || ""]; };
+const run = (mirror, sessions) => { state.meta = mirror ? [Object.assign({ id: "mirror" }, mirror)] : []; listening = { sessions: sessions || ["home"], home: "home" }; renderBar(); return chip(); };
+const published = { wanted: true, wantedAt: "2026-12-09T09:00:00Z", state: "published", url: "https://claude.ai/artifact/abc", slug: "abc", version: "v1", publishedAt: "2026-12-09T09:05:00Z", handledWanted: true };
+const result = {
+  none: run(null),
+  publishing: run({ wanted: true, wantedAt: "2026-12-09T09:00:00Z" }),
+  published: run(published),
+  wantedFalse: run(Object.assign({}, published, { wanted: false })),
+  notHttps: run(Object.assign({}, published, { url: "javascript:alert(1)" })),
+  refusedPublish: run({ wanted: true, state: "off", handledWanted: true, error: "no publishing tool in this session" }),
+};
+mirrorRefused = true; run(published, ["home"]); result.hintWhileHomeListens = nodes.mirrorHint.hidden;
+mirrorRefused = true; run(published, []); result.hintWhileAway = [nodes.mirrorHint.hidden, textOf(nodes.mirrorHint)];
+console.log(JSON.stringify(result));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["none"][0], True)
+        self.assertEqual(result["publishing"], [False, "mirrorchip", "publishing", "", "", ""])
+        self.assertEqual(result["published"], [False, "mirrorchip published", "published", "Read-only copy on claude.ai, as of 09:05 UTC. Click to open.",
+                                               "https://claude.ai/artifact/abc", "_blank"])
+        self.assertEqual(result["wantedFalse"][0], True)
+        self.assertEqual(result["notHttps"], [False, "mirrorchip", "publishing", "", "", ""])
+        self.assertEqual(result["refusedPublish"], [False, "mirrorchip", "not published", "no publishing tool in this session", "", ""])
+        self.assertTrue(result["hintWhileHomeListens"])
+        self.assertEqual(result["hintWhileAway"], [False, "No session is listening. Your choice is kept for the home session."])
+        page = PAGE.read_text()
+        self.assertIn('<h1 id="boardTitle">River Board</h1>\n    <a class="mirrorchip" id="mirrorChip" hidden></a>', page)
+        self.assertIn("a.mirrorchip.published { background: var(--bad); color: var(--bg); }", page)
+        self.assertIn('<label class="check"><input type="checkbox" id="mirrorWanted"> Publish a read-only copy to claude.ai</label>', page)
+        self.assertIn("Claude publishes a private page with the open cards and refreshes it after changes. Answers still go through the session.", page)
+
+    def test_page_mirror_box_change_says_when_nobody_listens(self):
+        page = PAGE.read_text()
+        script = self.header_script() + "\n".join(page_function(name, page) for name in ["showMirror", "setMirrorWanted", "mirrorChanged"]) + """
+const mirrorBox = { checked: true, disabled: false }, menuHint = { textContent: "" }, writes = [];
+state.db = { doc: (path) => ({ get: async () => ({ exists: writes.length > 0 }),
+  set: async (data) => { writes.push(["set", path, Object.keys(data).sort(), data.wanted]); },
+  update: async (data) => { writes.push(["update", path, Object.keys(data).sort(), data.wanted]); } }) };
+(async () => {
+  listening = { sessions: [], home: "home" };
+  await mirrorChanged();
+  const away = [nodes.mirrorHint.hidden, textOf(nodes.mirrorHint), menuHint.textContent, mirrorBox.disabled];
+  listening = { sessions: ["home"], home: "home" };
+  mirrorBox.checked = false;
+  await mirrorChanged();
+  const home = [nodes.mirrorHint.hidden, menuHint.textContent];
+  console.log(JSON.stringify({ away, home, writes }));
+})();
+"""
+        result = self.run_page_code(script)
+        # Nobody listens: the wish is stored all the same, and the hint says so beside the box.
+        self.assertEqual(result["away"], [False, "No session is listening. Your choice is kept for the home session.", "Saved.", False])
+        self.assertEqual(result["home"], [True, "Saved."])
+        self.assertEqual(result["writes"], [["set", "meta/mirror", ["wanted", "wantedAt"], True], ["update", "meta/mirror", ["wanted", "wantedAt"], False]])
 
     def test_page_session_choice_on_new_work_stream(self):
         page = PAGE.read_text()
@@ -2193,6 +2281,40 @@ eval(fs.readFileSync(standInPath, "utf8"));
         self.assertIn("A compact is requested (request 4, since " + fresh + ").", self.cli("status").stdout)
         self.assertNotIn("compact", self.cli("status", "--session", "other").stdout)
         self.assertEqual(waiter.wait(timeout=10), 0)
+
+
+class MirrorWakeTest(BoardTest):
+    """The cog's read-only copy box wakes the home session's waiter."""
+
+    start_waiter = CompactWakeTest.start_waiter
+
+    def test_a_request_ends_the_home_waiter_only(self):
+        self.start_server()
+        home, other = self.start_waiter("home"), self.start_waiter("other")
+        self.write({"op": "set", "collection": "meta", "doc_id": "mirror", "data": {"wanted": True, "wantedAt": utc_in(0)}})
+        output, _ = home.communicate(timeout=10)
+        self.assertEqual(home.returncode, 0)
+        self.assertEqual(output.splitlines(), ["The mirror is requested. echoReplies: off."])
+        time.sleep(1)
+        self.assertIsNone(other.poll(), "another session's waiter woke for the mirror request")
+        self.assertIn("other", self.call("GET", "/api/ping")[1]["sessions"], "the other waiter no longer listens")
+
+    def test_switch_off_wakes_and_a_handled_wish_does_not(self):
+        self.start_server()
+        self.write({"op": "set", "collection": "meta", "doc_id": "mirror", "data": {"wanted": True, "state": "published", "handledWanted": True}})
+        waiter = self.start_waiter("home")  # returns once the server lists the waiter's session
+        time.sleep(1.5)
+        self.assertIsNone(waiter.poll(), "the waiter woke for a wish already handled")
+        self.assertIn("home", self.call("GET", "/api/ping")[1]["sessions"], "the waiter no longer listens")
+        self.write({"op": "update", "collection": "meta", "doc_id": "mirror", "data": {"wanted": False, "wantedAt": utc_in(0)}})
+        output, _ = waiter.communicate(timeout=10)
+        self.assertEqual(output.splitlines(), ["The mirror is switched off. echoReplies: off."])
+        # The session handled the switch-off: the next waiter keeps waiting.
+        self.write({"op": "update", "collection": "meta", "doc_id": "mirror", "data": {"state": "off", "handledWanted": False}})
+        again = self.start_waiter("home")
+        time.sleep(1.5)
+        self.assertIsNone(again.poll(), "the waiter woke after handledWanted matched")
+        self.assertIn("home", self.call("GET", "/api/ping")[1]["sessions"], "the waiter no longer listens")
 
 
 class JoinTest(BoardTest):

@@ -35,6 +35,7 @@ To update to a new version later, in this order:
 | A second session on the same project | Start it with a name of its own ("work on the board as <name>"), then type `/river-board:board` | It joins the board and offers to add its own work streams |
 | A session in another folder on the same board | In that folder, type `/river-board:board` and choose the board to join | It lists your other boards, asks whether to open a new board here or join one, and on join works on that board under its own name |
 | The board again in a later session | `/river-board:board` | It says what waits for you and starts listening |
+| To read the board on your phone (optional) | Tick "Publish a read-only copy to claude.ai" in the cog | The home session publishes a private copy of the open cards on claude.ai, and a red "published" chip beside the title links to it. See [Read-only copy on claude.ai](#read-only-copy-on-claudeai) |
 | Meters in the header (optional, once per person) | Run `board.py meters-setup` yourself, in your own terminal | See [Session meters](#session-meters) |
 
 ## What you get
@@ -96,6 +97,9 @@ To update to a new version later, in this order:
   note" means Claude found a gap, and the popup's note says which. Ready and Hold lapse back to "Compact" when the
   context moves or a card changes. With no session listening it shows "Not listening", the popup says why, and it
   asks nothing. The button keeps one width whatever it shows.
+- **A read-only copy on claude.ai** (optional, off by default): tick "Publish a read-only copy to claude.ai" in the
+  cog, and the home session publishes a private page with the open cards and their asks, to read on your phone. A
+  red "published" chip beside the title links to it. See [Read-only copy on claude.ai](#read-only-copy-on-claudeai).
 
 ## How it works
 
@@ -148,6 +152,21 @@ waiting for your replies.
 A board published on claude.ai by version 0.7 or older is moved here on `/board` when you agree: Claude takes a
 fresh snapshot of it and loads it into the local board. The old page is left as it is.
 
+## Read-only copy on claude.ai
+
+Tick "Publish a read-only copy to claude.ai" in the cog to read the board away from your Mac. The home session runs
+`board.py mirror`, which writes `.claude/board/mirror/index.html`, and publishes that file as a private artifact on
+your claude.ai account: the open cards with their state, news, next step and findings, and every open item with its
+recommendation and its options as a lettered list, as of the time it was written. While the box is ticked, the session
+publishes again after each turn that changed the board's content. The page has no buttons: to answer, type to the
+Claude session, for example `W35 A` (or `W36 2 A` on a card with several asks), and the session records your answer
+on the board.
+
+The header shows a muted "publishing" chip until the first publish, then a red "published" chip that opens the copy.
+Clear the box and the session publishes one last page that says the copy was switched off, with no card text. The
+artifact is not deleted. The local board stays the only store. Only the home session publishes, and only when its
+session has a publishing tool; otherwise the chip reads "not published" and its tooltip says why.
+
 ## Session meters
 
 Claude Code gives the context window and the quotas only to your status line command. Run this once, from any
@@ -194,14 +213,18 @@ numbers are, and the page greys a meter out after 30 minutes.
 | `skills/board/board.py` | The session's command line: reads, writes, the waiter, status, new cards, checks, snapshot, restore, the list of boards and join |
 | `skills/board/board_meters.py` | The meters' feed: the status line passes its input to it, and it writes the numbers for the board's server |
 | `skills/board/snapshot.py` | Writes the md files, and the snapshot of a claude.ai board when one is moved here |
+| `skills/board/mirror.py` | Builds the read-only copy for claude.ai from the board's data files |
 | `commands/board.md` | The `/board` command |
 | `tests/test_board.py` | Tests for the server and `board.py`: `python3 -m unittest discover -s tests` |
+| `tests/test_mirror.py` | Tests for the read-only copy and `board.py mirror` |
 
 ## Limits
 
 - The page cannot be previewed by Claude, so layout problems are reported by you.
-- The page opens only on the machine that runs the session. Access from a phone or another device is not part of
-  this version.
+- The page opens only on the machine that runs the session. From a phone or another device you can only read the
+  optional read-only copy on claude.ai, and answer by typing to the session.
+- The read-only copy refreshes only at the end of the home session's turns. Cards a joined session writes, and changes
+  made in the cog, reach it at the home session's next turn. The "published" chip's tooltip gives the copy's time.
 - Desktop notifications from the page depend on the browser allowing them. The chime does not.
 - Joining a board from another folder works only for the same user on the same machine. The list shows every board
   of this user, and nothing is joined without your yes.

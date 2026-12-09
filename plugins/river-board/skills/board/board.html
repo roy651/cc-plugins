@@ -108,6 +108,9 @@ header.top h1 { font-size: 22px; font-weight: 600; margin: 0; letter-spacing: -0
 .sessionchip { flex: none; font-family: var(--mono); font-size: 12px; padding: 1px 9px; border-radius: 10px; white-space: nowrap; background: var(--idle-soft); color: var(--idle); }
 .sessionchip.running { background: var(--accent-soft); color: var(--accent); }
 .sessionchip.listening { background: var(--ok-soft); color: var(--ok); }
+/* The read-only copy's chip, beside the title: muted while Claude publishes, red with a link once published. */
+.mirrorchip { flex: none; font-family: var(--mono); font-size: 12px; padding: 1px 9px; border-radius: 10px; white-space: nowrap; background: var(--idle-soft); color: var(--idle); text-decoration: none; }
+a.mirrorchip.published { background: var(--bad); color: var(--bg); }
 .headright { display: flex; flex-wrap: nowrap; gap: 8px 16px; align-items: center; margin-left: auto; flex: none; }
 header.top.noml .meter .ml, header.top.noclock .clock { display: none; }
 header.top.wrapall, header.top.wrapall .headright, header.top.wrapall .meters { flex-wrap: wrap; }
@@ -311,6 +314,7 @@ applyWidth(storedChoice("board-width", WIDTHS, "wide"));
   <div class="pagehead sticky" id="pageHead">
   <header class="top">
     <h1 id="boardTitle">River Board</h1>
+    <a class="mirrorchip" id="mirrorChip" hidden></a>
     <span class="needchip" id="needChip" hidden></span>
     <span class="sessionchip" id="listening"></span>
     <div class="headright" id="headRight">
@@ -354,6 +358,9 @@ applyWidth(storedChoice("board-width", WIDTHS, "wide"));
           <label class="check"><input type="checkbox" id="stickyShow"> Keep the header in view</label>
           <label class="check"><input type="checkbox" id="alertsShow"> Alerts</label>
           <label class="check"><input type="checkbox" id="echoReplies"> Echo my replies in the chat</label>
+          <label class="check"><input type="checkbox" id="mirrorWanted"> Publish a read-only copy to claude.ai</label>
+          <div class="hint">Claude publishes a private page with the open cards and refreshes it after changes. Answers still go through the session.</div>
+          <div class="hint" id="mirrorHint" hidden></div>
           <div class="hint" id="metersHint" hidden></div>
           <div class="hint" id="menuHint"></div>
         </div>
@@ -1232,6 +1239,7 @@ function renderBar() {
   title.textContent = boardTitle(); title.title = boardTitle();
   const session = sessionStatus(state.streams, state.items), sessionChip = document.getElementById("listening");
   sessionChip.className = "sessionchip " + session.text; sessionChip.textContent = session.text; sessionChip.title = session.title;
+  drawMirror();
   drawLastChange();
   fitHeader();
 }
@@ -1441,6 +1449,48 @@ echoBox.addEventListener("change", async () => {
   catch (e) { menuHint.textContent = "Could not save: " + (e && e.message || "unknown error") + "."; showEcho(); }
   echoBox.disabled = false;
 });
+
+// "Publish a read-only copy to claude.ai". The page writes only meta/mirror.wanted and wantedAt; the home session
+// publishes the copy and writes state, url, slug, version, publishedAt, hash, handledWanted and handledAt (see the
+// skill's "Read-only copy on claude.ai"). The chip beside the title reads "published", a link to the copy, once the
+// session published it, "publishing" until then, and "not published" when the session could not publish (its error
+// as the tooltip). No chip while the box is clear. Only an https address becomes a link.
+const mirrorBox = document.getElementById("mirrorWanted");
+let mirrorRefused = false;  // the last change found no listening home session
+function mirrorDoc() { return (state.meta || []).find(m => m.id === "mirror") || {}; }
+function mirrorView(m) {
+  if (!m || m.wanted !== true) return null;
+  if (m.state === "published" && typeof m.url === "string" && m.url.startsWith("https://")) {
+    const at = logTime(m.publishedAt);
+    return { text: "published", cls: "mirrorchip published", href: m.url, title: "Read-only copy on claude.ai, as of " + showTime(at, "time") + " " + zoneLabel(at) + ". Click to open." };
+  }
+  if (m.state === "off" && m.handledWanted === true && m.error) return { text: "not published", cls: "mirrorchip", href: "", title: String(m.error) };
+  return { text: "publishing", cls: "mirrorchip", href: "", title: "" };
+}
+function drawMirror() {
+  const chip = document.getElementById("mirrorChip"), view = mirrorView(mirrorDoc());
+  chip.hidden = !view;
+  if (view) { chip.className = view.cls; chip.textContent = view.text; chip.title = view.title; }
+  if (view && view.href) { chip.href = view.href; chip.target = "_blank"; chip.rel = "noopener noreferrer"; }
+  else { chip.removeAttribute("href"); chip.removeAttribute("target"); }
+  if (waits(listening.home)) mirrorRefused = false;
+  const hint = document.getElementById("mirrorHint");
+  hint.hidden = !mirrorRefused; hint.textContent = NOBODY_LISTENS + " Your choice is kept for the home session.";
+}
+function showMirror() { mirrorBox.checked = mirrorDoc().wanted === true; }
+async function setMirrorWanted(wanted) {
+  const ref = state.db.doc("meta/mirror"), fields = { wanted, wantedAt: new Date().toISOString() };
+  if ((await ref.get()).exists) await ref.update(fields); else await ref.set(fields);
+}
+async function mirrorChanged() {
+  mirrorBox.disabled = true;
+  // Only the home session publishes. The choice is stored all the same, and the page says nobody listens.
+  mirrorRefused = !waits(listening.home);
+  try { await setMirrorWanted(mirrorBox.checked); menuHint.textContent = "Saved."; }
+  catch (e) { menuHint.textContent = "Could not save: " + (e && e.message || "unknown error") + "."; showMirror(); }
+  mirrorBox.disabled = false; drawMirror();
+}
+mirrorBox.addEventListener("change", mirrorChanged);
 
 // Theme: light, dark, or system (follow the device). Kept per viewer in this browser.
 function applyTheme(choice) {
@@ -1790,7 +1840,7 @@ function start() {
   const watch = (name) => state.db.collection(name).onSnapshot(snap => {
     state[name] = snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
     if (name === "items") noticeNew();
-    if (name === "meta") { tick(); showEcho(); }
+    if (name === "meta") { tick(); showEcho(); showMirror(); }
     if (!seen.has(name)) { seen.add(name); state.loaded++; }
     if (state.loaded >= COLLECTIONS.length) { clearTimeout(timer); if (state.error.startsWith("The board")) state.error = ""; }
     render();

@@ -1263,7 +1263,7 @@ console.log(JSON.stringify({ fromCards, fromItem, fromReply, archivedIgnored, ot
     def test_page_sent_to_claude_pill(self):
         names = ["renderStream", "hasNumber", "numberChip", "stamp", "unseen"]
         script = self.order_script() + "\n".join(page_function(name) for name in names) + """
-const expanded = {}, tabs = {};
+const expanded = {}, tabs = {}, renaming = {};
 document.createTextNode = (text) => String(text);
 FakeNode.prototype.setAttribute = function (k, v) { this[k] = v; };
 Object.defineProperty(FakeNode.prototype, "dataset", { get() { return this._dataset || (this._dataset = {}); } });
@@ -1306,6 +1306,124 @@ console.log(JSON.stringify({ plain, replied, noted, seen, closed, yourMove, your
         for gone in ['" sent")', "sentp", "sent, waiting for Claude."]:
             self.assertNotIn(gone, page)
         self.assertIn('if (sent.length) { face.append(el("div", "sub", "Sent"));', page)
+
+    def test_page_renames_a_card_from_its_title(self):
+        self.start_server()
+        card = {"no": 3, "title": "Old", "state": "running", "order": 2, "summary": "S", "news": "N", "blocks": [{"t": "p", "v": "B"}],
+                "owner": "zed", "updated": "12-01 10:00", "updatedAt": "2026-12-01T10:00:00Z", "readAt": "2026-12-01T10:00:00Z"}
+        self.write({"op": "set", "collection": "streams", "doc_id": "a", "data": card},
+                   {"op": "set", "collection": "streams", "doc_id": "z", "data": {"no": 1, "title": "Gone", "state": "done", "archived": True}})
+        before = self.call("GET", "/api/docs/streams/a")[1]["data"]
+        page = PAGE.read_text()
+        renaming_line = next(line for line in page.splitlines() if line.startswith("const renaming"))
+        names = ["renderStream", "hasNumber", "numberChip", "stamp", "unseen", "titlePencil", "titleBox", "saveTitle", "fail"]
+        script = self.NODE_PRELUDE + self.order_script() + renaming_line + "\n" + "\n".join(page_function(name, page) for name in names) + """
+const token = process.argv[4];
+const posted = [];
+globalThis.fetch = (path, options) => { if (options && options.method === "POST") posted.push(JSON.parse(options.body)); return realFetch(base + path, options); };
+eval(fs.readFileSync(standInPath, "utf8"));
+// The stand-in document grown by what a card's head uses: listeners kept per event, focus, closest, and ids found
+// in the cards last drawn.
+document.createTextNode = (text) => String(text);
+FakeNode.prototype.setAttribute = function (k, v) { this[k] = v; };
+FakeNode.prototype.addEventListener = function (name, handler) { (this.on || (this.on = {}))[name] = handler; };
+FakeNode.prototype.focus = function () { document.activeElement = this; };
+FakeNode.prototype.select = function () { this.selected = true; };
+FakeNode.prototype.closest = function (selector) {
+  const wanted = selector.split(",").map(s => s.trim().slice(1));
+  for (let n = this; n; n = n.parent) if (n.className.split(" ").some(c => wanted.includes(c))) return n;
+  return null;
+};
+Object.defineProperty(FakeNode.prototype, "dataset", { get() { return this._dataset || (this._dataset = {}); } });
+function penIcon() { return new FakeNode("svg"); }
+const expanded = { a: false, z: false }, tabs = {};
+let cards = {};
+function render() { cards = {}; for (const s of state.streams) cards[s.id] = renderStream(s); }
+const all = (n) => n.children.filter(c => c instanceof FakeNode).flatMap(c => [c, ...all(c)]);
+const find = (id, test) => all(cards[id]).find(test);
+document.getElementById = (id) => Object.keys(cards).map(k => find(k, n => n.id === id)).find(Boolean) || null;
+document.activeElement = null;
+const tick = () => new Promise(r => setTimeout(r, 20));
+const key = (box, name) => box.on.keydown({ key: name, preventDefault() {} });
+const head = () => cards.a.children[0];
+const titleNode = () => find("a", n => n.className === "stream-title");
+const box = () => document.getElementById("rename-a");
+async function load() {
+  const docs = (await (await realFetch(base + "/api/docs/streams", { headers: { "X-Board-Token": token } })).json()).docs;
+  state.streams = docs.map(d => Object.assign({ id: d.id }, d.data)); render();
+}
+const open = (typed) => { const pen = find("a", n => n.className === "titlepen"); pen.on.click({ target: pen }); box().value = typed; box().on.input(); };
+(async () => {
+  state.db = await window.claude.use("db"); state.canWrite = true;
+  applyZone("UTC");
+  await load();
+  const result = {};
+  const pen = find("a", n => n.className === "titlepen");
+  result.pencil = [pen.tag, pen["aria-label"], pen.title, head().tag, !!find("z", n => n.className === "titlepen")];
+  // A click on the pencil opens the box in the title's place and does not open or close the card.
+  const oldHead = head();
+  pen.on.click({ target: pen }); oldHead.on.click({ target: pen });
+  result.opened = [box().value, document.activeElement === box(), !!box().selected, head().tag, expanded.a, titleNode().children.length];
+  // A re-render from the server keeps the typed text, and the old box's blur on the way saves nothing.
+  box().value = "Typed"; box().on.input();
+  const oldBox = box(); render(); box().focus(); oldBox.on.blur(); await tick();
+  result.keptOnRender = [box().value, box() !== oldBox];
+  // After each case the cards are drawn again from the server, as the page does on every snapshot.
+  key(box(), "Escape"); await tick();
+  result.escaped = [box(), head().tag, textOf(titleNode())];
+  await load(); result.escaped.push(posted.length);
+  open("   "); key(box(), "Enter"); await tick(); await load();
+  result.empty = [box(), textOf(titleNode()), posted.length];
+  open("  Old "); key(box(), "Enter"); await tick(); await load();
+  result.unchanged = [box(), textOf(titleNode()), posted.length];
+  open("  New title  "); key(box(), "Enter"); await tick();
+  await load();
+  result.saved = state.streams.find(s => s.id === "a");
+  result.readAfterRename = [facts(result.saved).unread, !!find("a", n => n.className === "pill new")];
+  // Claude writes news on the card: it is unread, and a rename keeps it unread.
+  await new Promise(r => setTimeout(r, 5));
+  await realFetch(base + "/api/write", { method: "POST", headers: { "Content-Type": "application/json", "X-Board-Token": token },
+    body: JSON.stringify({ writes: [{ op: "update", collection: "streams", doc_id: "a", data: { news: "N2", updatedAt: new Date().toISOString() } }] }) });
+  await load();
+  const unreadBefore = facts(state.streams.find(s => s.id === "a")).unread;
+  // Leaving the field saves, here with hostile text: stored as text, drawn as a text node.
+  open("<img src=x onerror=1>"); document.activeElement = null; box().on.blur(); await tick();
+  await load();
+  const hostileCard = state.streams.find(s => s.id === "a");
+  result.unreadKept = [unreadBefore, facts(hostileCard).unread, hostileCard.readAt === result.saved.readAt];
+  result.hostile = [hostileCard.title, titleNode().children.map(c => typeof c === "string" ? c : c.tag)];
+  result.writes = posted.map(b => b.writes.map(w => [w.op, w.collection, w.doc_id, Object.keys(w.data).sort()]));
+  console.log(JSON.stringify(result));
+})();
+"""
+        result = self.run_node(script, self.info["token"])
+        # A pencil button after the live card's title, none on the archived card.
+        self.assertEqual(result["pencil"], ["button", "Edit the title", "Edit the title", "button", False])
+        # The box holds the title, focused and selected, the head is no longer a button, and the card stayed closed.
+        self.assertEqual(result["opened"], ["Old", True, True, "div", False, 2])
+        self.assertEqual(result["keptOnRender"], ["Typed", True])
+        # Escape, an empty title and an unchanged title write nothing and show the heading again.
+        self.assertEqual(result["escaped"], [None, "button", "W3Old", 0])
+        self.assertEqual(result["empty"], [None, "W3Old", 0])
+        self.assertEqual(result["unchanged"], [None, "W3Old", 0])
+        # The save writes title, updatedAt and updated, and readAt at the same time on a card that was read, so the
+        # rename is not news. Every other field is kept.
+        saved = result["saved"]
+        self.assertEqual(saved["title"], "New title")
+        self.assertRegex(saved["updatedAt"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+        self.assertGreater(saved["updatedAt"], card["updatedAt"])
+        self.assertEqual(saved["updated"], saved["updatedAt"][5:16].replace("T", " "))
+        self.assertEqual(saved["readAt"], saved["updatedAt"])
+        self.assertEqual(result["readAfterRename"], [False, False])
+        self.assertEqual({k: v for k, v in saved.items() if k not in ("id", "title", "updatedAt", "updated", "readAt")},
+                         {k: v for k, v in before.items() if k not in ("title", "updatedAt", "updated", "readAt")})
+        # A card with unread news keeps it: no readAt in that write.
+        self.assertEqual(result["unreadKept"], [True, True, True])
+        self.assertEqual(result["hostile"], ["<img src=x onerror=1>", ["span", "<img src=x onerror=1>", "button"]])
+        self.assertEqual(result["writes"], [[["update", "streams", "a", ["readAt", "title", "updated", "updatedAt"]]],
+                                            [["update", "streams", "a", ["title", "updated", "updatedAt"]]]])
+        self.assertIn(".stream-head:hover .titlepen, .titlepen:focus-visible { opacity: 1; }", page)
+        self.assertIn("@media (hover: none) { .titlepen { opacity: 1; } }", page)
 
     def test_page_session_chip(self):
         script = self.header_script() + """

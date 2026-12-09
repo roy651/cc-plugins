@@ -173,6 +173,14 @@ section { min-width: 0; }
 .stream-title { font-weight: 600; font-size: 16px; min-width: 0; }
 .wno { font-family: var(--mono); font-size: 12px; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-right: 8px; cursor: copy; white-space: nowrap; }
 .wno:hover { color: var(--fg); border-color: var(--fg); }
+/* The pencil after a card's title: hidden until the head is hovered or the pencil has the keyboard focus, always
+   shown where there is no hover (touch screens). The box it opens takes the title's place. */
+.titlepen { display: inline-flex; vertical-align: middle; border: 0; background: none; padding: 2px 4px; margin-left: 4px; color: var(--muted); opacity: 0; }
+.titlepen svg { width: 14px; height: 14px; }
+.stream-head:hover .titlepen, .titlepen:focus-visible { opacity: 1; }
+.titlepen:hover { color: var(--fg); }
+@media (hover: none) { .titlepen { opacity: 1; } }
+input.line.titlebox { width: min(100%, 60ch); padding: 2px 8px; }
 .stream-line { grid-column: 1 / -1; color: var(--muted); max-width: 80ch; }
 .stream-news { grid-column: 1 / -1; color: var(--accent); font-weight: 500; max-width: 80ch; }
 .stream-line.overdue { color: var(--warn); }
@@ -395,6 +403,7 @@ applyWidth(storedChoice("board-width", WIDTHS, "wide"));
 </div>
 <button class="primary pinsel" id="pinSel" hidden>Pin selection</button>
 <template id="pinIcon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></template>
+<template id="penIcon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg></template>
 
 <script>
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = String(text); return e; };
@@ -893,6 +902,7 @@ function sourceKey(src) {
   return "";
 }
 function pinIcon() { return document.getElementById("pinIcon").content.firstElementChild.cloneNode(true); }
+function penIcon() { return document.getElementById("penIcon").content.firstElementChild.cloneNode(true); }
 // A refused pin write turns the pin controls off for the rest of this visit. The message goes after a few seconds.
 function pinFail(e) {
   const message = "Could not save the pin: " + (e && e.message || "unknown error") + ". Pins are read-only for the rest of this visit.";
@@ -1171,15 +1181,65 @@ function numberChip(s) {
   return chip;
 }
 
+// Renaming a card from the page: the pencil after the title opens a one-line box in the title's place. `renaming`
+// holds the text typed so far per card id, so a re-render from the server keeps it, as `drafts` keeps a reply.
+const renaming = {};
+function titlePencil(s) {
+  const b = el("button", "titlepen"); b.append(penIcon());
+  b.title = "Edit the title"; b.setAttribute("aria-label", "Edit the title");
+  b.addEventListener("click", () => {
+    renaming[s.id] = String(s.title || ""); render();
+    const box = document.getElementById("rename-" + s.id); if (box) { box.focus(); box.select(); }
+  });
+  return b;
+}
+function titleBox(s) {
+  const box = el("input", "line titlebox"); box.id = "rename-" + s.id; box.type = "text"; box.maxLength = 90;
+  box.value = renaming[s.id]; box.setAttribute("aria-label", "Title of the card");
+  box.addEventListener("input", () => { renaming[s.id] = box.value; });
+  box.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); saveTitle(s.id); }
+    else if (ev.key === "Escape") { ev.preventDefault(); delete renaming[s.id]; render(); }
+  });
+  // A re-render replaces the box and puts the focus in the new one, and the old one may report a blur on the way.
+  // Only a blur that leaves the focus outside the box saves.
+  box.addEventListener("blur", () => setTimeout(() => {
+    if (document.getElementById(box.id) !== document.activeElement) saveTitle(s.id);
+  }, 0));
+  return box;
+}
+// Writes the trimmed title, with updatedAt and updated as a card update has them. An empty or unchanged title writes
+// nothing and shows the heading again. A refused write puts the text back in the box, as the error says. A card that
+// was read stays read, with readAt at the same time as updatedAt, so the person's own rename is not news and does not
+// move the card. A card with unread news keeps it.
+async function saveTitle(id) {
+  if (!(id in renaming)) return;
+  const title = renaming[id].trim(); delete renaming[id];
+  const s = state.streams.find(x => x.id === id);
+  if (!s || !title || title === s.title) { render(); return; }
+  const at = new Date().toISOString();
+  const fields = { title, updatedAt: at, updated: at.slice(5, 16).replace("T", " ") };
+  if (!facts(s).unread) fields.readAt = at;
+  try { await state.db.doc("streams/" + id).update(fields); }
+  catch (e) { renaming[id] = title; fail(e); }
+}
+
 function renderStream(s) {
   const f = facts(s);
   const card = el("div", "stream" + (f.open.length ? " need" : f.unread ? " unread" : "")); card.dataset.stream = s.id;
   const isOpen = s.id in expanded ? expanded[s.id] : (rankOf(s) < 2 && !s.archived);
-  const head = el("button", "stream-head"); head.id = "head-" + s.id; head.setAttribute("aria-expanded", String(isOpen));
+  // While the title is being edited the head is a plain block, since a text box inside a button does not take
+  // clicks in every browser, and a click in it must not open or close the card.
+  const editingTitle = s.id in renaming;
+  const head = el(editingTitle ? "div" : "button", "stream-head"); head.id = "head-" + s.id; head.setAttribute("aria-expanded", String(isOpen));
   const st = String(s.state || "idle");
   const title = el("span", "stream-title");
   if (hasNumber(s)) title.append(numberChip(s));
-  title.append(document.createTextNode(s.title || s.id));
+  if (editingTitle) title.append(titleBox(s));
+  else {
+    title.append(document.createTextNode(s.title || s.id));
+    if (!s.archived && state.canWrite) title.append(titlePencil(s));
+  }
   // While a reply or a note on this card waits for Claude to read it, the pill says so in place of the stored state.
   // The stored state still decides the card's place.
   const sending = f.mine.some(unseen);
@@ -1192,7 +1252,7 @@ function renderStream(s) {
   badges.append(el("span", "stream-meta", stamp(s)));
   head.append(badges);
   markParked(s, head, title);
-  head.addEventListener("click", (ev) => { if (ev.target.closest(".wno")) return; expanded[s.id] = !isOpen; render(); });
+  if (!editingTitle) head.addEventListener("click", (ev) => { if (ev.target.closest(".wno, .titlepen")) return; expanded[s.id] = !isOpen; render(); });
   card.append(head);
   if (!isOpen) return card;
   const lead = el("div", "lead");

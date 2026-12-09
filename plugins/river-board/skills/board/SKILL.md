@@ -391,6 +391,8 @@ change.
 ## Writing a card
 
 - The title names the stream and stays the same. Change it only when the stream's focus shifts.
+- The person can rename a card from the page, with the pencil after its title. The page writes `title`,
+  `updatedAt` and `updated`, and `readAt` when the card was read, so a rename does not mark it new. Keep using the card's id and number, and name it by its new title from then on.
 - `summary` is the tagline under the title: the one important message in short, plain words. What is new, or what
   blocks, or what waits on the person, or whose move it is. Rewrite it on every update.
 - `running`, `blocked` and `next` are one sentence each. Findings go in `blocks`, the result first.

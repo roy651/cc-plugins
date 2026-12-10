@@ -59,7 +59,7 @@ To update to a new version later, in this order:
   reply it has read, and "away" when no session listens. A card owned by a second session says whether that session
   is listening.
 - **"sent to Claude"**: while a reply or a note on a card waits for Claude to read it, the card's state pill says so.
-- **"Waiting"**: once Claude has read your reply and until it closes or reopens it, the card's state pill says "Waiting".
+- **"running" on a read reply**: once Claude has read your reply and until it closes or reopens it, the card's state pill says "running".
 - **Parked cards with a due time**: a parked card shows under its title what it waits on and when it is due, in
   your zone, and says when it is overdue. At the due time the session wakes by itself to run its check or ask you.
 - **Back from park**: when a card leaves parking, Claude writes where it stands and the next move, shown first in

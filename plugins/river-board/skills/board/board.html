@@ -193,7 +193,7 @@ input.line.titlebox { width: min(100%, 60ch); padding: 2px 8px; }
 .pill.parked, .pill.idle { background: var(--idle-soft); color: var(--idle); }
 /* Shown in place of the stored state while a reply or a note waits for Claude to read it. */
 .pill.sending { background: var(--surface); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
-/* "Waiting" (Claude read the reply and works on it) has the look of the running pill: .pill.running above. */
+/* "running" while Claude has read the reply and works on it has the look of the running pill: .pill.running above. */
 .pill.new { background: var(--accent); color: var(--bg); }
 .stream-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
 
@@ -1251,11 +1251,11 @@ function renderStream(s) {
     if (!s.archived && state.canWrite) title.append(titlePencil(s));
   }
   // In place of the stored state, first match wins: "sent to Claude" while a reply or a note on this card waits for
-  // Claude to read it, then "Waiting" while Claude has read one and not yet closed or reopened it (the session
+  // Claude to read it, then "running" while Claude has read one and not yet closed or reopened it (the session
   // chip's "running" test). The stored state still decides the card's place.
   const sending = f.mine.some(unseen);
   const waiting = !sending && f.mine.some(i => i.status === "answered" && !unseen(i));
-  const pill = el("span", "pill " + (sending ? "sending" : waiting ? "running" : st), sending ? "sent to Claude" : waiting ? "Waiting" : st === "you" ? "your move" : st);
+  const pill = el("span", "pill " + (sending ? "sending" : waiting ? "running" : st), sending ? "sent to Claude" : waiting ? "running" : st === "you" ? "your move" : st);
   if (waiting) pill.title = "Claude has read your reply and is working on it.";
   head.append(pill, title);
   const badges = el("span", "badges");

@@ -1319,8 +1319,8 @@ console.log(JSON.stringify({ plain, replied, noted, seen, closed, yourMove, your
         # A reply to an ask and the operator's own note both turn the pill, and no "sent" badge is drawn.
         self.assertEqual(result["replied"], [pill("sending", "sent to Claude"), ["span", "stream-title", "A"], badges])
         self.assertEqual(result["noted"], result["replied"])
-        # Claude stamped it seen and has not closed it: "Waiting" (see test_page_waiting_pill). Closed: the stored state.
-        self.assertEqual(result["seen"][0], pill("running", "Waiting"))
+        # Claude stamped it seen and has not closed it: "running" (see test_page_waiting_pill). Closed: the stored state.
+        self.assertEqual(result["seen"][0], pill("running", "running"))
         self.assertEqual(result["closed"], result["plain"])
         self.assertEqual(result["yourMove"][0], pill("you", "your move"))
         self.assertEqual(result["yourMoveSent"][0], pill("sending", "sent to Claude"))
@@ -1369,10 +1369,10 @@ console.log(JSON.stringify(result));
 """
         result = self.run_page_code(script)
         tip = "Claude has read your reply and is working on it."
-        # (a) unread: "sent to Claude". (b) read at or after the reply and still answered: "Waiting", with the look of
+        # (a) unread: "sent to Claude". (b) read at or after the reply and still answered: "running", with the look of
         # the running pill and its tooltip. (c) closed, or reopened as open: the stored state.
         self.assertEqual(result["unread"]["pill"], ["span", "pill sending", "sent to Claude", ""])
-        self.assertEqual(result["readAnswered"]["pill"], ["span", "pill running", "Waiting", tip])
+        self.assertEqual(result["readAnswered"]["pill"], ["span", "pill running", "running", tip])
         self.assertEqual(result["readSameTime"]["pill"], result["readAnswered"]["pill"])
         self.assertEqual(result["closed"]["pill"], ["span", "pill you", "your move", ""])
         self.assertEqual(result["reopened"]["pill"], result["closed"]["pill"])

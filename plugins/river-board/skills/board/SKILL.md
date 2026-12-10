@@ -143,7 +143,7 @@ folder as a background command (the Bash tool with `run_in_background`). `<name>
   whether that owner's session is listening. Never say you are listening unless your waiter runs.
 - While a card has an answered item you have not stamped `seenAt` on (a reply or a note), its state pill reads "sent
   to Claude" in place of its state. Once you stamped `seenAt` at or after its `repliedAt` and until you close or
-  reopen it, the pill reads "Waiting" (the look of `running`, tooltip "Claude has read your reply and is working on
+  reopen it, the pill reads "running" (the look of `running`, tooltip "Claude has read your reply and is working on
   it."). The page writes nothing for either: the stored `state` stays yours to write, and it still sets the card's
   place.
 

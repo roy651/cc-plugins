@@ -382,6 +382,31 @@ class ServerTest(BoardTest):
         self.assertEqual(self.call("GET", "/api/docs/streams/s3")[1]["data"]["blocksAt"], "2026-01-01T00:00:00Z")
         self.assertNotIn("blocksAt", self.call("GET", "/api/docs/streams/s4")[1]["data"])
 
+    def test_leaving_parking_stamps_unparked_at(self):
+        self.start_server()
+        streams = lambda doc_id: self.call("GET", "/api/docs/streams/" + doc_id)[1]["data"]
+        self.write({"op": "set", "collection": "streams", "doc_id": "s1", "data": parked("T", utc_in(3600))},
+                   {"op": "set", "collection": "streams", "doc_id": "s2", "data": parked("T2", utc_in(3600))})
+        self.assertNotIn("unparkedAt", streams("s1"))
+        # (b) Parked to parked with a new due, and a write without a state: no stamp.
+        self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"state": "parked", "due": utc_in(7200)}})
+        self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"title": "Renamed"}})
+        self.assertNotIn("unparkedAt", streams("s1"))
+        # (a) Parked to running stamps it.
+        before = utc_in(-1)
+        self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"state": "running"}})
+        stamped = streams("s1")["unparkedAt"]
+        self.assertTrue(before < stamped <= utc_in(1), stamped)
+        self.assertRegex(stamped, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+        # Running to running keeps the stamp as it was.
+        self.write({"op": "update", "collection": "streams", "doc_id": "s1", "data": {"state": "running", "next": "x"}})
+        self.assertEqual(streams("s1")["unparkedAt"], stamped)
+        # (e) A restore does not stamp, also over a parked card, and keeps a snapshot's stamp.
+        self.restore_write({"op": "set", "collection": "streams", "doc_id": "s2", "data": {"title": "T2", "state": "running"}},
+                           {"op": "set", "collection": "streams", "doc_id": "s3", "data": {"title": "Saved", "state": "idle", "unparkedAt": "2026-01-01T00:00:00Z"}})
+        self.assertNotIn("unparkedAt", streams("s2"))
+        self.assertEqual(streams("s3")["unparkedAt"], "2026-01-01T00:00:00Z")
+
     def test_one_server_per_project(self):
         self.start_server()
         second = subprocess.run([sys.executable, str(SERVER), "--project", str(self.project)], capture_output=True, text=True, timeout=10)
@@ -1294,8 +1319,8 @@ console.log(JSON.stringify({ plain, replied, noted, seen, closed, yourMove, your
         # A reply to an ask and the operator's own note both turn the pill, and no "sent" badge is drawn.
         self.assertEqual(result["replied"], [pill("sending", "sent to Claude"), ["span", "stream-title", "A"], badges])
         self.assertEqual(result["noted"], result["replied"])
-        # Claude stamped it seen, or closed it: the stored state shows again.
-        self.assertEqual(result["seen"], result["plain"])
+        # Claude stamped it seen and has not closed it: "Waiting" (see test_page_waiting_pill). Closed: the stored state.
+        self.assertEqual(result["seen"][0], pill("running", "Waiting"))
         self.assertEqual(result["closed"], result["plain"])
         self.assertEqual(result["yourMove"][0], pill("you", "your move"))
         self.assertEqual(result["yourMoveSent"][0], pill("sending", "sent to Claude"))
@@ -1306,6 +1331,99 @@ console.log(JSON.stringify({ plain, replied, noted, seen, closed, yourMove, your
         for gone in ['" sent")', "sentp", "sent, waiting for Claude."]:
             self.assertNotIn(gone, page)
         self.assertIn('if (sent.length) { face.append(el("div", "sub", "Sent"));', page)
+
+    def test_page_waiting_pill(self):
+        names = ["renderStream", "hasNumber", "numberChip", "stamp", "unseen"]
+        script = self.order_script() + "\n".join(page_function(name) for name in names) + """
+const expanded = {}, tabs = {}, renaming = {};
+document.createTextNode = (text) => String(text);
+FakeNode.prototype.setAttribute = function (k, v) { this[k] = v; };
+Object.defineProperty(FakeNode.prototype, "dataset", { get() { return this._dataset || (this._dataset = {}); } });
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+applyZone("UTC");
+// The collapsed card's pill as [tag, class, text, title].
+const pillOf = (s) => { expanded[s.id] = false; return shape(renderStream(s).children[0])[0]; };
+const read = { updatedAt: "2026-12-08T11:00:00Z", readAt: "2026-12-08T11:00:00Z" };
+state.streams = [
+  Object.assign({ id: "run", title: "Run", state: "running", order: 1 }, read),
+  Object.assign({ id: "a", title: "A", state: "you", order: 2 }, read),
+  Object.assign({ id: "b", title: "B", state: "you", order: 1 }, read),
+  Object.assign({ id: "idle", title: "Idle", state: "idle", order: 1 }, read),
+];
+const a = state.streams[1];
+const reply = { id: "i1", stream: "a", status: "answered", askedBy: "claude", repliedAt: "2026-12-08T11:30:00Z" };
+const ask = { id: "o1", stream: "b", status: "open" };
+const order = () => state.streams.slice().sort(streamOrder).map(s => s.id);
+const cases = {
+  unread: [reply],
+  readAnswered: [Object.assign({}, reply, { seenAt: "2026-12-08T11:31:00Z" })],
+  readSameTime: [Object.assign({}, reply, { seenAt: "2026-12-08T11:30:00Z" })],
+  closed: [Object.assign({}, reply, { seenAt: "2026-12-08T11:31:00Z", status: "closed" })],
+  reopened: [Object.assign({}, reply, { seenAt: "2026-12-08T11:31:00Z", status: "open", answer: "Which one?" })],
+  readAndUnread: [Object.assign({}, reply, { seenAt: "2026-12-08T11:31:00Z" }), Object.assign({}, reply, { id: "i2", repliedAt: "2026-12-08T11:40:00Z" })],
+};
+const result = {};
+for (const [name, items] of Object.entries(cases)) { state.items = items.concat([ask]); result[name] = { pill: pillOf(a), order: order() }; }
+result.storedState = a.state;
+console.log(JSON.stringify(result));
+"""
+        result = self.run_page_code(script)
+        tip = "Claude has read your reply and is working on it."
+        # (a) unread: "sent to Claude". (b) read at or after the reply and still answered: "Waiting", with the look of
+        # the running pill and its tooltip. (c) closed, or reopened as open: the stored state.
+        self.assertEqual(result["unread"]["pill"], ["span", "pill sending", "sent to Claude", ""])
+        self.assertEqual(result["readAnswered"]["pill"], ["span", "pill running", "Waiting", tip])
+        self.assertEqual(result["readSameTime"]["pill"], result["readAnswered"]["pill"])
+        self.assertEqual(result["closed"]["pill"], ["span", "pill you", "your move", ""])
+        self.assertEqual(result["reopened"]["pill"], result["closed"]["pill"])
+        # An unread reply beside a read one: "sent to Claude" comes first.
+        self.assertEqual(result["readAndUnread"]["pill"], result["unread"]["pill"])
+        # (d) The card keeps its place in every case, and the page writes no state.
+        orders = {name: case["order"] for name, case in result.items() if name != "storedState"}
+        self.assertEqual(set(map(tuple, orders.values())), {("b", "a", "run", "idle")}, orders)
+        self.assertEqual(result["storedState"], "you")
+
+    def test_page_renders_a_resume_line(self):
+        page = PAGE.read_text()
+        script = self.structure_script() + "\n".join(page_function(name) for name in ["timed", "updatesFace", "talkFace"]) + """
+Date.now = () => Date.UTC(2026, 11, 8, 12, 0);
+applyZone("UTC");
+document.createTextNode = (text) => String(text);
+FakeNode.prototype.setAttribute = function (k, v) { this[k] = v; };
+const drafts = {}, talkAll = new Set();
+const pinnable = (node) => node;
+const waits = () => false;
+const hostile = "<img src=x onerror=1>";
+const state = { items: [], talk: [
+  { id: "t1", stream: "a", who: "claude", kind: "update", text: "first update", at: "2026-12-08T11:10:00Z" },
+  { id: "t2", stream: "a", who: "claude", kind: "resume", text: "Waited on " + hostile + ". Next: rerun.", at: "2026-12-08T11:20:00Z" },
+  { id: "t3", stream: "a", who: "claude", kind: "update", text: "later update", at: "2026-12-08T11:30:00Z" },
+] };
+const s = { id: "a", title: "A", state: "running", updatedAt: "2026-12-08T11:30:00Z" };
+const updates = updatesFace(s, { unread: true, readAt: "2026-12-08T11:00:00Z", rank: 1 });
+const newbox = updates.querySelectorAll(".newbox")[0];
+const list = newbox.children.find(c => c.tag === "ul");
+const lines = talkFace(s).querySelectorAll(".said");
+const all = (n) => n.children.filter(c => c instanceof FakeNode).flatMap(c => [c, ...all(c)]);
+console.log(JSON.stringify({
+  fresh: list.children.map(tree),
+  talk: lines.map(d => [d.className, textOf(d.children[0])]),
+  tags: all(updates).concat(...lines.map(all)).map(n => n.tag).filter(t => t === "img"),
+}));
+"""
+        result = self.run_page_code(script)
+        # (f) The resume line comes first in "New since you last read", with its label, and its text stays text.
+        resume_text = "Waited on <img src=x onerror=1>. Next: rerun."
+        self.assertEqual(result["fresh"], [["li.resume", ["time", "11:20 UTC"], " ", ["b.resumelabel", "Back from park"], " ", resume_text],
+                                           ["li", ["time", "11:10 UTC"], " ", "first update"],
+                                           ["li", ["time", "11:30 UTC"], " ", "later update"]])
+        # In the transcript, time order, the label as its kind and the accent class.
+        self.assertEqual(result["talk"], [["said claude", "Claude · 12-08 11:10 UTC · update"],
+                                          ["said claude resume", "Claude · 12-08 11:20 UTC · Back from park"],
+                                          ["said claude", "Claude · 12-08 11:30 UTC · update"]])
+        self.assertEqual(result["tags"], [])
+        self.assertIn(".newbox li.resume { list-style: none; margin-left: -18px; border-left: 3px solid var(--accent);", page)
+        self.assertIn(".said.resume { background: var(--accent-soft);", page)
 
     def test_page_renames_a_card_from_its_title(self):
         self.start_server()
@@ -1414,14 +1532,16 @@ const open = (typed) => { const pen = find("a", n => n.className === "titlepen")
         self.assertGreater(saved["updatedAt"], card["updatedAt"])
         self.assertEqual(saved["updated"], saved["updatedAt"][5:16].replace("T", " "))
         self.assertEqual(saved["readAt"], saved["updatedAt"])
+        self.assertEqual(saved["titleBy"], "you")
+        self.assertNotIn("titleBy", before)
         self.assertEqual(result["readAfterRename"], [False, False])
-        self.assertEqual({k: v for k, v in saved.items() if k not in ("id", "title", "updatedAt", "updated", "readAt")},
+        self.assertEqual({k: v for k, v in saved.items() if k not in ("id", "title", "titleBy", "updatedAt", "updated", "readAt")},
                          {k: v for k, v in before.items() if k not in ("title", "updatedAt", "updated", "readAt")})
         # A card with unread news keeps it: no readAt in that write.
         self.assertEqual(result["unreadKept"], [True, True, True])
         self.assertEqual(result["hostile"], ["<img src=x onerror=1>", ["span", "<img src=x onerror=1>", "button"]])
-        self.assertEqual(result["writes"], [[["update", "streams", "a", ["readAt", "title", "updated", "updatedAt"]]],
-                                            [["update", "streams", "a", ["title", "updated", "updatedAt"]]]])
+        self.assertEqual(result["writes"], [[["update", "streams", "a", ["readAt", "title", "titleBy", "updated", "updatedAt"]]],
+                                            [["update", "streams", "a", ["title", "titleBy", "updated", "updatedAt"]]]])
         self.assertIn(".stream-head:hover .titlepen, .titlepen:focus-visible { opacity: 1; }", page)
         self.assertIn("@media (hover: none) { .titlepen { opacity: 1; } }", page)
 
@@ -1844,6 +1964,39 @@ class CliTest(BoardTest):
         check = self.cli("check").stdout.splitlines()
         self.assertEqual(check[0], "Card bare has no number.")
         self.assertTrue(check[-1].startswith("Still yours:"))
+
+    def test_check_and_write_findings_for_a_card_back_from_park(self):
+        self.start_server()
+        self.restore_write({"op": "set", "collection": "meta", "doc_id": "board", "data": {"title": "Test", "lastNo": 2}})
+        for doc_id, no in [("bare", 1), ("told", 2)]:
+            self.write({"op": "set", "collection": "streams", "doc_id": doc_id, "data": parked(doc_id.title(), utc_in(3600), no=no)})
+
+        def batch(*writes):
+            path = self.project / "writes.json"
+            path.write_text(json.dumps(list(writes)))
+            return self.cli("batch", str(path))
+
+        # (c) Parked to running without a resume line: named on stderr after the write, and by check.
+        result = self.cli("update", "streams", "bare", "--data", json.dumps({"state": "running"}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stamped = self.call("GET", "/api/docs/streams/bare")[1]["data"]["unparkedAt"]
+        finding = "W1 Bare left parking at " + stamped + " without a resume line. Add a talk line of kind resume: what it waited on, what happened, where it stands, the next move."
+        self.assertEqual(result.stderr, "Check on what you just wrote:\n" + finding + "\n")
+        self.assertEqual([line for line in self.cli("check").stdout.splitlines() if "left parking" in line], [finding])
+
+        # (d) The same write with a resume line in the batch, its time written before the server's stamp: no finding.
+        result = batch({"op": "update", "collection": "streams", "doc_id": "told", "data": {"state": "running"}},
+                       {"op": "set", "collection": "talk", "doc_id": "r1", "data": {"stream": "told", "who": "claude", "kind": "resume", "text": "Back.", "at": utc_in(-1)}})
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual([line for line in self.cli("check").stdout.splitlines() if "left parking" in line], [finding])
+
+        # A resume line from long before the stamp, or of another kind, does not count.
+        self.write({"op": "set", "collection": "talk", "doc_id": "old", "data": {"stream": "bare", "who": "claude", "kind": "resume", "text": "x", "at": "2026-01-01T00:00:00Z"}},
+                   {"op": "set", "collection": "talk", "doc_id": "upd", "data": {"stream": "bare", "who": "claude", "kind": "update", "text": "x", "at": utc_in(0)}})
+        self.assertEqual([line for line in self.cli("check").stdout.splitlines() if "left parking" in line], [finding])
+        # A resume line after the stamp clears it.
+        self.write({"op": "set", "collection": "talk", "doc_id": "r2", "data": {"stream": "bare", "who": "claude", "kind": "resume", "text": "Back.", "at": utc_in(0)}})
+        self.assertEqual([line for line in self.cli("check").stdout.splitlines() if "left parking" in line], [])
 
     def test_write_findings_read_nothing_for_talk_only(self):
         writes = [{"op": "set", "collection": "talk", "doc_id": "t1", "data": {"stream": "mine"}}]

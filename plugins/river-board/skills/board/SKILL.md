@@ -142,8 +142,10 @@ folder as a background command (the Bash tool with `run_in_background`). `<name>
   session is listening. Replies are read at Claude's next turn." A card with an `owner` says on its Updates side
   whether that owner's session is listening. Never say you are listening unless your waiter runs.
 - While a card has an answered item you have not stamped `seenAt` on (a reply or a note), its state pill reads "sent
-  to Claude" in place of its state. The page writes nothing for it: the stored `state` stays yours to write, and it
-  still sets the card's place.
+  to Claude" in place of its state. Once you stamped `seenAt` at or after its `repliedAt` and until you close or
+  reopen it, the pill reads "Waiting" (the look of `running`, tooltip "Claude has read your reply and is working on
+  it."). The page writes nothing for either: the stored `state` stays yours to write, and it still sets the card's
+  place.
 
 ## Card numbers
 
@@ -353,7 +355,7 @@ change.
 | `meta` | `board` | `title`, `clocks`: up to four `{label, utcHour}` shown as countdowns in the header (see "Countdowns"), `lastNo`: the last card number given (see "Card numbers"), and `echoReplies`: `true` or `false`, set by the person in the cog (see "Reading replies") |
 | `meta` | `compact` | `request` (a counter, one up per press) and `requestedAt`, written by the page's Compact button; `handled` (the request number answered), `handledAt`, `ctxAtReady`, `state` (`ready` or `hold`) and `note`, written by the home session (see "Compact request") |
 | `meta` | `mirror` | `wanted` (`true` or `false`) and `wantedAt`, written by the page's cog; `state` (`published` or `off`), `url`, `slug`, `version`, `publishedAt`, `hash`, `handledWanted` (the `wanted` value last acted on), `handledAt` and, when publishing failed, `error`, written by the home session (see "Read-only copy on claude.ai") |
-| `streams` | one per work stream, a short stable id | `no` (the card number, see "Card numbers"), `order`, `title`, `state`, `summary`, `news`, `running`, `blocked`, `next`, `blocks`, `updated`, `updatedAt`, `archived`, on a parked card `waitingOn`, `due`, `atDue` and `dueHandled` (see "Parked cards"), and optional `readAt` (marks the card read up to that time) and `owner` (the name of the session that owns the card) |
+| `streams` | one per work stream, a short stable id | `no` (the card number, see "Card numbers"), `order`, `title`, `state`, `summary`, `news`, `running`, `blocked`, `next`, `blocks`, `updated`, `updatedAt`, `archived`, on a parked card `waitingOn`, `due`, `atDue` and `dueHandled` (see "Parked cards"), `unparkedAt` (stamped by the server when the card leaves parking), `titleBy` (`you` after the person renamed the card from the page), and optional `readAt` (marks the card read up to that time) and `owner` (the name of the session that owns the card) |
 | `items` | one per thing that needs the person | `order`, `stream`, `kind`, `title`, `blocks`, `options`, `recommend`, `status`, `askedBy`, `answer`, `seenAt`, `updated` (short time text beside the title). The page writes `choice`, `reply`, `repliedAt` |
 | `talk` | one per line of a stream's transcript | `stream`, `item`, `who` (`you` or `claude`), `kind`, `text`, `at` |
 | `log` | one per event that belongs to no card: the title or the countdowns changed, a snapshot restored, a card number repaired | `at`, `text` |
@@ -375,8 +377,9 @@ change.
 - `kind` of an item: `decision` (with `options` and `recommend`), `action` (something the person does, often with a
   command in a code block), `question`.
 - `status` of an item: `open`, `answered` (the person sent a reply), `closed`. `askedBy`: `claude` or `you`.
-- `kind` of a transcript line: `ask`, `answer`, `update` (Claude); `reply`, `click`, `note` (written by the page);
-  `chat` (an exchange that happened in the chat, recorded by Claude).
+- `kind` of a transcript line: `ask`, `answer`, `update`, `resume` (Claude; `resume` when a card leaves parking, see
+  "Parked cards"); `reply`, `click`, `note` (written by the page); `chat` (an exchange that happened in the chat,
+  recorded by Claude).
 - A block is one of `{t: "p", v}`, `{t: "h", v}`, `{t: "list", v: [...]}`, `{t: "code", v, label}` (with a Copy
   button), `{t: "note", v, label}` (a draft message to copy), `{t: "table", head: [...], rows: [[...]]}`. All
   text is plain text. The page also reads a table written as `{t: "table", v: [[header cells], [row cells], ...]}`,
@@ -391,8 +394,11 @@ change.
 ## Writing a card
 
 - The title names the stream and stays the same. Change it only when the stream's focus shifts.
-- The person can rename a card from the page, with the pencil after its title. The page writes `title`,
-  `updatedAt` and `updated`, and `readAt` when the card was read, so a rename does not mark it new. Keep using the card's id and number, and name it by its new title from then on.
+- At every milestone rewrite of a card's blocks, read the title again. When the card's focus has moved, rename it in
+  the same write and add a `talk` line of kind `update` that starts `Renamed from "<old title>".`. Never rename a
+  card whose `titleBy` is `you`, nor a card the person opened from the page (`createdBy: "you"`).
+- The person can rename a card from the page, with the pencil after its title. The page writes `title`, `titleBy:
+  "you"`, `updatedAt` and `updated`, and `readAt` when the card was read, so a rename does not mark it new. Keep using the card's id and number, and name it by its new title from then on.
 - `summary` is the tagline under the title: the one important message in short, plain words. What is new, or what
   blocks, or what waits on the person, or whose move it is. Rewrite it on every update.
 - `running`, `blocked` and `next` are one sentence each. Findings go in `blocks`, the result first.
@@ -485,6 +491,12 @@ way. A parked card says what it waits on and when it is due, so the waiter can w
     date` and `Drop it`, and set the card to `you`. A "not yet" answer parks the card again with a new `due`.
 - A card leaves a due wake-up in another state, or parked again with a new `due` in the future, never parked with
   the old one. `board.py check` names a parked card whose past `due` was handled but not replaced.
+- Whenever a card leaves parking (a due wake-up, a reply, any other reason), the same batch adds a `talk` line of
+  kind `resume`, in a few short lines: what it waited on, what happened meanwhile, where it stands, the next move.
+  The server stamps `unparkedAt` on any write that changes `state` from `parked` to another state (not on a restore),
+  and `board.py check` names a card whose `unparkedAt` has no `resume` line from 5 minutes before it onwards (a line
+  written in the same batch carries the session's clock, a little earlier than the server's stamp). The page shows the line
+  labelled "Back from park", with an accent, first in "New since you last read" and in the transcript.
 
 ## The settings menu
 

@@ -193,6 +193,7 @@ input.line.titlebox { width: min(100%, 60ch); padding: 2px 8px; }
 .pill.parked, .pill.idle { background: var(--idle-soft); color: var(--idle); }
 /* Shown in place of the stored state while a reply or a note waits for Claude to read it. */
 .pill.sending { background: var(--surface); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
+/* "Waiting" (Claude read the reply and works on it) has the look of the running pill: .pill.running above. */
 .pill.new { background: var(--accent); color: var(--bg); }
 .stream-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
 
@@ -263,6 +264,10 @@ details.fold > .stack { margin-top: 10px; }
 .newbox li ol { margin: 0; padding-left: 18px; }
 .newbox li > div > * + * { margin-top: 4px; }
 .newbox time { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+/* Claude's "Back from park" line: where a card stands after it left parking. */
+.newbox li.resume { list-style: none; margin-left: -18px; border-left: 3px solid var(--accent); background: var(--bg); padding: 6px 10px; border-radius: 0 4px 4px 0; }
+.resumelabel { color: var(--accent); font-weight: 600; }
+.said.resume { background: var(--accent-soft); padding-right: 12px; }
 .lead { padding: 0 16px 12px; display: flex; flex-direction: column; gap: 4px; }
 .talk { display: flex; flex-direction: column; gap: 10px; }
 .talk .said .who { text-transform: none; letter-spacing: 0; font-weight: 500; }
@@ -1046,10 +1051,12 @@ function markParked(s, head, title) {
 }
 
 // One of Claude's transcript lines in "New since you last read": its time, then its text on the same line, or below
-// the time with its structure when the text has more than one line.
+// the time with its structure when the text has more than one line. A `resume` line (written when the card left
+// parking) carries the label "Back from park" after its time, and its own accent.
 function freshLine(t) {
-  const text = String(t.text || ""); const li = el("li");
+  const text = String(t.text || ""); const li = el("li", t.kind === "resume" ? "resume" : null);
   li.append(el("time", null, showTime(t.at, "time") + " " + zoneLabel(logTime(t.at))));
+  if (t.kind === "resume") li.append(" ", el("b", "resumelabel", "Back from park"));
   if (!text.trim().includes("\n")) { li.append(" ", structured(text)); return li; }
   const body = el("div"); body.append(structured(text)); li.append(body); return li;
 }
@@ -1060,7 +1067,9 @@ function updatesFace(s, f) {
     const b = el("button", "primary", "Mark read");
     b.addEventListener("click", async () => { b.disabled = true; heldRead = { id: s.id, rank: f.rank, unread: f.unread }; try { await state.db.doc("reads/" + s.id).set({ at: [new Date().toISOString(), String(s.updatedAt || "")].sort().pop() }); } catch (e) { fail(e); } });
     row.append(b, el("span", "wait", "Marks everything below as read.")); 
-    const fresh = state.talk.filter(t => t.stream === s.id && t.who === "claude" && String(t.at || "") > f.readAt).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    // Oldest first, but a "Back from park" line leads the list.
+    const resumeFirst = (t) => t.kind === "resume" ? 0 : 1;
+    const fresh = state.talk.filter(t => t.stream === s.id && t.who === "claude" && String(t.at || "") > f.readAt).sort((a, b) => resumeFirst(a) - resumeFirst(b) || String(a.at).localeCompare(String(b.at)));
     const box = el("div", "newbox"); box.append(el("div", "sub", "New since you last read"));
     if (fresh.length) { const ul = el("ul"); for (const t of fresh) ul.append(freshLine(t)); box.append(ul); }
     else if (s.news) box.append(timed("p", null, s.news));
@@ -1102,10 +1111,10 @@ function talkFace(s) {
     face.append(more);
   }
   const box = el("div", "talk");
-  const kinds = { ask: "asked", answer: "answered", update: "update", reply: "reply", click: "pressed", note: "note", chat: "in the chat" };
+  const kinds = { ask: "asked", answer: "answered", update: "update", reply: "reply", click: "pressed", note: "note", chat: "in the chat", resume: "Back from park" };
   for (const t of all ? lines : lines.slice(-5)) {
     const item = t.item ? state.items.find(i => i.id === t.item) : null;
-    const d = el("div", "said" + (t.who === "claude" ? " claude" : ""));
+    const d = el("div", "said" + (t.who === "claude" ? " claude" : "") + (t.kind === "resume" ? " resume" : ""));
     const who = el("div", "who"); who.append(el("b", null, t.who === "claude" ? "Claude" : "You"));
     who.append(document.createTextNode(" · " + showTime(t.at, "stamp") + " " + zoneLabel(logTime(t.at)) + " · " + (kinds[t.kind] || t.kind || "") + (item && t.who !== "claude" ? " on: " : "")));
     if (item && t.who !== "claude") who.append(zoneTimes(item.title || ""));
@@ -1208,7 +1217,8 @@ function titleBox(s) {
   }, 0));
   return box;
 }
-// Writes the trimmed title, with updatedAt and updated as a card update has them. An empty or unchanged title writes
+// Writes the trimmed title, with updatedAt and updated as a card update has them, and titleBy "you", so the session
+// leaves the person's title alone. An empty or unchanged title writes
 // nothing and shows the heading again. A refused write puts the text back in the box, as the error says. A card that
 // was read stays read, with readAt at the same time as updatedAt, so the person's own rename is not news and does not
 // move the card. A card with unread news keeps it.
@@ -1218,7 +1228,7 @@ async function saveTitle(id) {
   const s = state.streams.find(x => x.id === id);
   if (!s || !title || title === s.title) { render(); return; }
   const at = new Date().toISOString();
-  const fields = { title, updatedAt: at, updated: at.slice(5, 16).replace("T", " ") };
+  const fields = { title, titleBy: "you", updatedAt: at, updated: at.slice(5, 16).replace("T", " ") };
   if (!facts(s).unread) fields.readAt = at;
   try { await state.db.doc("streams/" + id).update(fields); }
   catch (e) { renaming[id] = title; fail(e); }
@@ -1240,10 +1250,14 @@ function renderStream(s) {
     title.append(document.createTextNode(s.title || s.id));
     if (!s.archived && state.canWrite) title.append(titlePencil(s));
   }
-  // While a reply or a note on this card waits for Claude to read it, the pill says so in place of the stored state.
-  // The stored state still decides the card's place.
+  // In place of the stored state, first match wins: "sent to Claude" while a reply or a note on this card waits for
+  // Claude to read it, then "Waiting" while Claude has read one and not yet closed or reopened it (the session
+  // chip's "running" test). The stored state still decides the card's place.
   const sending = f.mine.some(unseen);
-  head.append(el("span", "pill " + (sending ? "sending" : st), sending ? "sent to Claude" : st === "you" ? "your move" : st), title);
+  const waiting = !sending && f.mine.some(i => i.status === "answered" && !unseen(i));
+  const pill = el("span", "pill " + (sending ? "sending" : waiting ? "running" : st), sending ? "sent to Claude" : waiting ? "Waiting" : st === "you" ? "your move" : st);
+  if (waiting) pill.title = "Claude has read your reply and is working on it.";
+  head.append(pill, title);
   const badges = el("span", "badges");
   // The session that owns this card, when several sessions share the board.
   if (s.owner) badges.append(el("span", "chip owner", s.owner));

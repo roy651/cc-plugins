@@ -295,6 +295,10 @@ class Store:
         # tell a card whose blocks fell behind its transcript. A restore keeps the snapshot's stamp.
         if collection == "streams" and not restore and "blocks" in write["data"]:
             data = dict(data, blocksAt=datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+        # A write that takes a card out of parking stamps when, so `board.py check` can tell a card that left parking
+        # without a `resume` transcript line. A restore keeps the snapshot's stamp.
+        if collection == "streams" and not restore and current and current["data"].get("state") == "parked" and data.get("state") != "parked":
+            data = dict(data, unparkedAt=datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))
         version = (current["version"] if current else 0) + 1
         return collection, doc_id, {"id": doc_id, "data": data, "version": version}
 

@@ -59,8 +59,11 @@ To update to a new version later, in this order:
   reply it has read, and "away" when no session listens. A card owned by a second session says whether that session
   is listening.
 - **"sent to Claude"**: while a reply or a note on a card waits for Claude to read it, the card's state pill says so.
+- **"Waiting"**: once Claude has read your reply and until it closes or reopens it, the card's state pill says "Waiting".
 - **Parked cards with a due time**: a parked card shows under its title what it waits on and when it is due, in
   your zone, and says when it is overdue. At the due time the session wakes by itself to run its check or ask you.
+- **Back from park**: when a card leaves parking, Claude writes where it stands and the next move, shown first in
+  "New since you last read" as "Back from park"; `board.py check` names a card that left parking without one.
 - **Parked cards carry no open ask**: `board.py check` names a parked card that still has an open or answered item.
 - **Checks on every write**: `board.py set`, `update` and `batch` print the check's findings for the cards they wrote.
 - **Structure in replies**: Claude's transcript lines and answers, and your own replies, show paragraphs, bullet

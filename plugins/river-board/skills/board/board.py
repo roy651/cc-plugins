@@ -63,6 +63,9 @@ STOP_SECONDS = 5
 STALE_AFTER = timedelta(hours=24)
 BLOCK_LINES_MAX = 30
 LINES_BEHIND_MAX = 5      # Claude's transcript lines after the last write of a card's blocks before check reports it
+# A `resume` line written in the same batch that takes a card out of parking carries the session's time, which comes
+# before the server's `unparkedAt` stamp. A line up to this long before the stamp still counts.
+RESUME_MARGIN = timedelta(minutes=5)
 STATUS_LINES_MAX = 40
 COMPACT_MAX_AGE = timedelta(minutes=30)  # a compact request older than this is not acted on
 
@@ -625,6 +628,19 @@ def lines_behind(card, talk):
     return sum(1 for t in mine if (parse_time(t.get("at")) or stamped) > stamped)
 
 
+def has_resume_line(card, talk):
+    """True when the card never left parking (no unparkedAt), or has a `resume` transcript line written at or after
+    it, with RESUME_MARGIN of slack for a line in the same batch."""
+    unparked = parse_time(card.get("unparkedAt"))
+    if unparked is None:
+        return True
+    for line in talk:
+        written = parse_time(line.get("at"))
+        if line.get("stream") == card["id"] and line.get("kind") == "resume" and written and written >= unparked - RESUME_MARGIN:
+            return True
+    return False
+
+
 def check(board, session, home):
     now = utc_now()
     findings = []
@@ -676,6 +692,8 @@ def card_findings(card, board, now):
             findings.append(card_name(card) + ": its Updates and findings were last rewritten at " + str(card.get("blocksAt") or "never stamped") + ", " + str(behind) + " transcript lines ago. Rewrite them as the current state.")
     if not card.get("archived") and block_lines(card.get("blocks")) > BLOCK_LINES_MAX:
         findings.append(card_name(card) + ": Updates and findings runs to about " + str(block_lines(card.get("blocks"))) + " lines. Compact it.")
+    if not has_resume_line(card, board["talk"]):
+        findings.append(card_name(card) + " left parking at " + str(card["unparkedAt"]) + " without a resume line. Add a talk line of kind resume: what it waited on, what happened, where it stands, the next move.")
     updated = parse_time(card.get("updatedAt"))
     if updated and updated > now + timedelta(minutes=5):
         findings.append(card_name(card) + " has updatedAt in the future: " + str(card["updatedAt"]) + ".")

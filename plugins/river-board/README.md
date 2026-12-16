@@ -390,6 +390,7 @@ numbers are, and the page greys a meter out after 30 minutes.
 | File | What it is |
 |---|---|
 | `skills/board/SKILL.md` | The protocol Claude follows: the data model, how to write a card, how to read replies |
+| `skills/board/topics.md` | Lessons on putting a problem to the person for a ruling, read by the session only when a card needs one |
 | `skills/board/board.html` | The page: a generic renderer, served as it is |
 | `skills/board/board_server.py` | The local server: serves the page, keeps the documents as files, sends live updates |
 | `skills/board/board.py` | The session's command line: reads, writes, the waiter, status, new cards, checks, snapshot, restore, the list of boards and join |

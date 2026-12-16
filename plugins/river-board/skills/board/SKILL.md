@@ -476,6 +476,9 @@ write `sid` or `sidAt` yourself.
 - An item states the decision or action so that it stands alone, puts the recommended option first in
   `recommend`, and carries the exact command or draft message in a block. Adding an item also adds a `talk` line
   of kind `ask`.
+- When a card puts a problem to the person for a ruling, read `topics.md` beside this file and take what fits the
+  problem: lessons on stating a topic (story, cases, options and their effect), not a template. A status update, a
+  question of fact or a quick ask does not need it.
 - A stream that is done with no further work gets `archived: true`. Never write the `reads` collection.
 
 ## Reading replies

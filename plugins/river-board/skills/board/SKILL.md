@@ -377,7 +377,7 @@ change.
 | `talk` | one per line of a stream's transcript, which the page shows on the card's Chat tab | `stream`, `item`, `who` (`you` or `claude`), `kind`, `text`, `at`, and on the person's lines `files` as on the item |
 | `log` | one per event that belongs to no card: the title or the countdowns changed, a snapshot restored, a card number repaired | `at`, `text` |
 | `reads` | one per stream, written by the page only | `at`: when the person last pressed "Mark read" |
-| `pins` | one per pin, written by the page only | `stream`, `text`, `from` (`block`, `talk` or `selection`), `block` (the block's index in the card's or the item's blocks), `item` (when the block is an item's), `talk` (the transcript line's id), `at`, and `by` (the id of who pinned, when the page could read it) |
+| `pins` | one per pin, written by the page only | `stream`, `text`, `from` (`block`, `talk` or `selection`), `block` (the block's index in the card's or the item's blocks), `blockType` (that block's `t` when the pin was made, so a `code` or `note` pin keeps its code box; a selection inside the block carries it too and still shows as plain text; absent on older pins and on chat lines), `item` (when the block is an item's), `talk` (the transcript line's id), `at`, and `by` (the id of who pinned, when the page could read it) |
 
 - Every `at`, in every collection, is an ISO time in UTC, for example `2026-12-06T17:33:00Z`. The page puts a line
   whose `at` it cannot read under "No time" at the end of the log.

@@ -1145,6 +1145,31 @@ console.log(JSON.stringify(box.children.map(tree)));
         self.assertIn("div.codebox", tags)
         self.assertEqual(single, ["p", "one line"])
 
+    def test_page_draws_a_pin_the_way_its_source_is_drawn(self):
+        """A pin from a code block is a code box, from its saved type or, on an older pin, from its source block while
+        that still holds; a pin from a chat line keeps its structure; a selection stays plain text."""
+        page = PAGE.read_text()
+        script = self.structure_script(page) + page_function("pinnedBlock", page) + page_function("pinBody", page) + """
+const card = { id: "s1", blocks: [{ t: "p", v: "intro" }, { t: "code", v: "# step\\nmake update" }] };
+const state = { items: [] };
+const draw = (pin, holds) => JSON.stringify(tree(pinBody(card, pin, holds)));
+console.log(JSON.stringify({
+  saved: draw({ from: "block", block: 0, blockType: "code", text: "# step\\nmake update" }, false),
+  older: draw({ from: "block", block: 1, text: "# step\\nmake update" }, true),
+  olderGone: draw({ from: "block", block: 1, text: "# step\\nmake update" }, false),
+  chat: draw({ from: "talk", talk: "t1", text: "Steps:\\n1. commit\\n2. install" }, true),
+  selection: draw({ from: "selection", block: 1, blockType: "code", text: "make update" }, true),
+}));
+"""
+        result = self.run_page_code(script)
+        self.assertIn("div.codebox", result["saved"])
+        self.assertIn("make update", result["saved"])
+        self.assertIn("div.codebox", result["older"])
+        self.assertNotIn("div.codebox", result["olderGone"])
+        self.assertIn('"ol"', result["chat"])
+        self.assertNotIn("div.codebox", result["selection"])
+        self.assertIn("make update", result["selection"])
+
     def test_page_keeps_what_claude_wrote_on_a_settled_item(self):
         """A settled item's text is folded under "What Claude wrote", for the item and for a transcript line about it;
         an item with no text has no fold."""

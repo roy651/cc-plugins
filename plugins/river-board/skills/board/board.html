@@ -1210,13 +1210,25 @@ function enterSends(box, send) {
     if (box.value.trim()) send();
   });
 }
-function fail(e) { state.error = "Could not save: " + (e && e.message || "unknown error") + ". Your text is still in the box."; render(); }
+// A write that got no answer at all (fetch rejects with a TypeError: the server is down) says so. The message starts
+// with "The board", so the snapshot that follows the reconnect clears it. A refusal the server answered keeps its
+// own words until the next send goes through, or a reload.
+const SERVER_DOWN = "The board's server is not running. Your text is kept; send it again after /board in the session.";
+function fail(e) {
+  state.error = e instanceof TypeError ? SERVER_DOWN : "Could not save: " + (e && e.message || "unknown error") + ". Your text is still in the box.";
+  render();
+}
+// A send that went through clears the banner a failed write left.
+function clearSendFailure() {
+  if (state.error !== SERVER_DOWN && !state.error.startsWith("Could not save: ")) return;
+  state.error = ""; render();
+}
 
 async function sendItem(item, patch, button) {
   if (button) button.disabled = true;
   try {
     await state.db.doc("items/" + item.id).update(Object.assign({ status: "answered", repliedAt: new Date().toISOString() }, patch));
-    delete drafts[item.id]; editing.delete(item.id);
+    delete drafts[item.id]; editing.delete(item.id); clearSendFailure();
     logTalk(item.stream, item.id, patch.choice === "done" ? "click" : "reply", [patch.choice, patch.reply].filter(Boolean).join("\n"), patch.files);
   } catch (e) { fail(e); }
 }
@@ -1436,7 +1448,7 @@ async function saveReminder(id) {
   const at = new Date().toISOString(), waitingOn = r.waitingOn.trim();
   const fields = Object.assign({ state: "parked", waitingOn, due: r.due, dueHandled: null, atDue: "ask", parkedBy: "you" }, cardTouch(s, at));
   const text = (r.edit ? "Reminder moved from the page to " : "Parked from the page until ") + dueText(r.due) + ", waiting on " + waitingOn + ".";
-  try { await state.db.batch([{ op: "update", collection: "streams", doc_id: id, data: fields }, talkAdd(id, "note", text, at)]); }
+  try { await state.db.batch([{ op: "update", collection: "streams", doc_id: id, data: fields }, talkAdd(id, "note", text, at)]); clearSendFailure(); }
   catch (e) { reminding[id] = r; fail(e); }
 }
 // Takes the card out of parking, to idle, with a resume line in the same batch, when it is still parked. The server
@@ -1449,7 +1461,7 @@ async function unpark(id) {
   delete reminding[id];
   const at = new Date().toISOString();
   const fields = Object.assign({ state: "idle", waitingOn: null, due: null, atDue: null, dueHandled: null, parkedBy: null }, cardTouch(s, at));
-  try { await state.db.batch([{ op: "update", collection: "streams", doc_id: id, data: fields }, talkAdd(id, "resume", "Un-parked from the page.", at)]); }
+  try { await state.db.batch([{ op: "update", collection: "streams", doc_id: id, data: fields }, talkAdd(id, "resume", "Un-parked from the page.", at)]); clearSendFailure(); }
   catch (e) { reminding[id] = r; fail(e); }
 }
 
@@ -1468,7 +1480,7 @@ function updatesFace(s, f) {
   if (f.unread) {
     const row = el("div", "row");
     const b = el("button", "primary", "Mark read");
-    b.addEventListener("click", async () => { b.disabled = true; heldRead = { id: s.id, rank: f.rank, unread: f.unread }; try { await state.db.doc("reads/" + s.id).set({ at: [new Date().toISOString(), String(s.updatedAt || "")].sort().pop() }); } catch (e) { fail(e); } });
+    b.addEventListener("click", async () => { b.disabled = true; heldRead = { id: s.id, rank: f.rank, unread: f.unread }; try { await state.db.doc("reads/" + s.id).set({ at: [new Date().toISOString(), String(s.updatedAt || "")].sort().pop() }); clearSendFailure(); } catch (e) { fail(e); } });
     row.append(b, el("span", "wait", "Marks everything below as read.")); 
     // Oldest first, but a "Back from park" line leads the list.
     const resumeFirst = (t) => t.kind === "resume" ? 0 : 1;
@@ -1505,7 +1517,7 @@ function noteBox(s) {
       if (!text) { if (draft.files.length) { draft.fileNote = "Write a line: it becomes the title."; render(); } return; }
       b.disabled = true;
       const files = draft.files.length ? { files: draft.files } : {};
-      try { await state.db.collection("items").add(Object.assign({ stream: s.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: new Date().toISOString() }, files)); delete drafts[dk]; logTalk(s.id, "", "note", text, draft.files); }
+      try { await state.db.collection("items").add(Object.assign({ stream: s.id, kind: "question", askedBy: "you", title: text.slice(0, 90), reply: text, status: "answered", order: Date.now(), repliedAt: new Date().toISOString() }, files)); delete drafts[dk]; clearSendFailure(); logTalk(s.id, "", "note", text, draft.files); }
       catch (e) { fail(e); }
     });
     enterSends(ask, () => b.click());
@@ -1520,7 +1532,7 @@ function noteBox(s) {
   }
   if (s.archived || s.state === "done") {
     const a = el("button", null, s.archived ? "Bring back to the board" : "Move to archive");
-    a.addEventListener("click", async () => { a.disabled = true; try { await state.db.doc("streams/" + s.id).update({ archived: !s.archived }); } catch (e) { fail(e); } });
+    a.addEventListener("click", async () => { a.disabled = true; try { await state.db.doc("streams/" + s.id).update({ archived: !s.archived }); clearSendFailure(); } catch (e) { fail(e); } });
     row.append(a);
     if (!row.parentElement) bar.prepend(row);
   }
@@ -1861,7 +1873,7 @@ async function saveTitle(id) {
   const at = new Date().toISOString();
   const fields = { title, titleBy: "you", updatedAt: at, updated: at.slice(5, 16).replace("T", " ") };
   if (!facts(s).unread) fields.readAt = at;
-  try { await state.db.doc("streams/" + id).update(fields); }
+  try { await state.db.doc("streams/" + id).update(fields); clearSendFailure(); }
   catch (e) { renaming[id] = title; fail(e); }
 }
 
@@ -2748,7 +2760,7 @@ async function saveTabLabel(name) {
     if (label) labels[name] = label; else delete labels[name];
     await state.db.batch([{ op: "set", collection: "meta", doc_id: "sessionLabels", data: { labels }, if_version: now.exists ? now.version : null }]);
   };
-  try { await write().catch((e) => { if (/ is at version /.test(e && e.message)) return write(); throw e; }); }
+  try { await write().catch((e) => { if (/ is at version /.test(e && e.message)) return write(); throw e; }); clearSendFailure(); }
   catch (e) { relabeling[name] = typed; fail(e); }
 }
 const newForm = document.getElementById("newForm");
@@ -2785,7 +2797,7 @@ newForm.addEventListener("submit", async (ev) => {
     logTalk(ref.id, "", "note", text, newStreamDraft.files);
     expanded[ref.id] = true; tabs[ref.id] = "updates";
     document.getElementById("nsTitle").value = ""; document.getElementById("nsText").value = ""; newForm.hidden = true;
-    newStreamDraft.files = []; newStreamDraft.fileNote = ""; drawNewStreamFiles();
+    newStreamDraft.files = []; newStreamDraft.fileNote = ""; drawNewStreamFiles(); clearSendFailure();
   } catch (e) { fail(e); }
   btn.disabled = false;
 });
@@ -2915,7 +2927,11 @@ function start() {
     if (!seen.has(name)) { seen.add(name); state.loaded++; }
     if (state.loaded >= COLLECTIONS.length) { clearTimeout(timer); if (state.error.startsWith("The board")) state.error = ""; }
     render();
-  }, e => { state.error = "The board's store reported: " + (e && e.message || e && e.code || "an error"); render(); });
+  }, e => {
+    // The server-down text already points to /board: a stream error while it shows leaves it in place.
+    if (state.error !== SERVER_DOWN) state.error = "The board's store reported: " + (e && e.message || e && e.code || "an error");
+    render();
+  });
   for (const name of COLLECTIONS) watch(name);
 }
 // The service worker shows offline.html, instead of the browser's error page, when a page load cannot reach the server.

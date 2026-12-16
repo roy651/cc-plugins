@@ -2411,8 +2411,9 @@ console.log(JSON.stringify({ canWrite: state.canWrite, error: state.error, notes
         before = self.call("GET", "/api/docs/streams/a")[1]["data"]
         page = PAGE.read_text()
         renaming_line = next(line for line in page.splitlines() if line.startswith("const renaming"))
-        names = ["renderStream", "hasNumber", "numberChip", "stamp", "unseen", "titlePencil", "titleBox", "saveTitle", "fail"]
-        script = self.NODE_PRELUDE + self.order_script() + renaming_line + "\n" + "\n".join(page_function(name, page) for name in names) + """
+        server_down = next(line for line in page.splitlines() if line.startswith("const SERVER_DOWN"))
+        names = ["renderStream", "hasNumber", "numberChip", "stamp", "unseen", "titlePencil", "titleBox", "saveTitle", "fail", "clearSendFailure"]
+        script = self.NODE_PRELUDE + self.order_script() + renaming_line + "\n" + server_down + "\n" + "\n".join(page_function(name, page) for name in names) + """
 const token = process.argv[4];
 const posted = [];
 globalThis.fetch = (path, options) => { if (options && options.method === "POST") posted.push(JSON.parse(options.body)); return realFetch(base + path, options); };
@@ -2449,7 +2450,7 @@ async function load() {
 }
 const open = (typed) => { const pen = find("a", n => n.className === "titlepen"); pen.on.click({ target: pen }); box().value = typed; box().on.input(); };
 (async () => {
-  state.db = await window.claude.use("db"); state.canWrite = true;
+  state.db = await window.claude.use("db"); state.canWrite = true; state.error = "";
   applyZone("UTC");
   await load();
   const result = {};
@@ -2692,9 +2693,9 @@ console.log(JSON.stringify({ alone, two, chosen, keptOnRedraw: [keptOnRedraw.val
 
     def session_tabs_script(self, page):
         """The session tabs row with the stand-in document: handlers kept per event, focus, and ids found in the row."""
-        consts = [line for line in page.splitlines() if line.startswith(("const SESSION_LABEL_MAX", "const relabeling"))]
+        consts = [line for line in page.splitlines() if line.startswith(("const SESSION_LABEL_MAX", "const relabeling", "const SERVER_DOWN"))]
         names = ["facts", "unseen", "logTime", "sessionNames", "cardSession", "tabSessions", "chosenSession", "inSession", "drawSessionTabs", "sessionLabels",
-                 "sessionLabel", "tabPencil", "tabLabelBox", "saveTabLabel", "fail"]
+                 "sessionLabel", "tabPencil", "tabLabelBox", "saveTabLabel", "fail", "clearSendFailure"]
         return self.page_helpers(page) + "\n".join(consts) + "\n" + "\n".join(page_function(name, page) for name in names) + """
 document.createTextNode = (text) => String(text);
 FakeNode.prototype.setAttribute = function (k, v) { this[k] = v; };
@@ -2836,7 +2837,7 @@ const zedTab = () => drawn()[2][0].slice(3);
                     "saveReminder", "unpark"]
 
     def remind_consts(self, page):
-        return "\n".join(line for line in page.splitlines() if line.startswith(("const WAITING_ON_MAX", "const REMIND_DAYS"))) + "\n"
+        return "\n".join(line for line in page.splitlines() if line.startswith(("const WAITING_ON_MAX", "const REMIND_DAYS", "const SERVER_DOWN"))) + "\n"
 
     def test_page_remind_me_shows_where_it_may_and_opens_its_form(self):
         page = PAGE.read_text()
@@ -2945,7 +2946,7 @@ console.log(JSON.stringify({
 
     def remind_server_script(self, page):
         """The reminder code over this server's stand-in, with one card's form drawn as the page draws it."""
-        names = self.REMIND_NAMES + ["parkedNote", "markParked", "facts", "unseen", "fail"]
+        names = self.REMIND_NAMES + ["parkedNote", "markParked", "facts", "unseen", "fail", "clearSendFailure"]
         return self.NODE_PRELUDE + self.page_helpers(page) + self.remind_consts(page) + "\n".join(page_function(name, page) for name in names) + """
 const token = process.argv[4];
 const posted = [];
@@ -3127,7 +3128,7 @@ const state = { db: null, items: [], talk: [] };
 let fullOn = false;
 const turnOf = () => null, fullTextBox = () => el("div"), cardTurns = () => [];
 const drafts = {}, editing = new Set(), reminding = {};
-const stamp = () => "", renderBlocks = () => el("div"), pinnable = (node) => node, waits = () => false, fail = (e) => { throw e; };
+const stamp = () => "", renderBlocks = () => el("div"), pinnable = (node) => node, waits = () => false, fail = (e) => { throw e; }, clearSendFailure = () => {};
 const listening = { sessions: [], home: "home" };
 let renders = 0; function render() { renders++; }
 const read = async (path) => (await realFetch(base + path, { headers: { "X-Board-Token": token } })).json();
@@ -3197,7 +3198,7 @@ const writes = [];
 const state = { canWrite: true, items: [], talk: [], db: { doc: (path) => ({ update: async (data) => { writes.push([path, data]); } }),
                                            collection: (name) => ({ add: async (data) => { writes.push([name, data]); return { id: "new" }; } }) } };
 const drafts = {}, editing = new Set(), reminding = {};
-const stamp = () => "", renderBlocks = () => el("div"), pinnable = (node) => node, waits = () => false, fail = (e) => { throw e; };
+const stamp = () => "", renderBlocks = () => el("div"), pinnable = (node) => node, waits = () => false, fail = (e) => { throw e; }, clearSendFailure = () => {};
 function render() {}
 const all = (n) => n.children.filter(c => c instanceof FakeNode).flatMap(c => [c, ...all(c)]);
 const tick = () => new Promise(r => setTimeout(r, 10));
@@ -3296,7 +3297,7 @@ const writes = [];
 const state = { canWrite: true, items: [], talk: [], db: { doc: (path) => ({ update: async (data) => { writes.push([path, data]); } }),
                                            collection: (name) => ({ add: async (data) => { writes.push([name, data]); return { id: "new" }; } }) } };
 const drafts = {}, editing = new Set(), reminding = {};
-const stamp = () => "", renderBlocks = () => el("div"), pinnable = (node) => node, waits = () => false, fail = (e) => { throw e; };
+const stamp = () => "", renderBlocks = () => el("div"), pinnable = (node) => node, waits = () => false, fail = (e) => { throw e; }, clearSendFailure = () => {};
 function render() {}
 const all = (n) => n.children.filter(c => c instanceof FakeNode).flatMap(c => [c, ...all(c)]);
 const button = (node, label) => all(node).find(n => n.tag === "button" && textOf(n) === label);
@@ -3336,6 +3337,93 @@ const button = (node, label) => all(node).find(n => n.tag === "button" && textOf
         self.assertEqual([f["id"] for f in result["sent"][0][1]["files"]], ["abcdefghij0123456789.png"])
         self.assertEqual(result["askNote"], "Write a line: it becomes the title.")
         self.assertEqual(result["askWrites"], 0)
+
+    def test_page_send_banner_clears_after_the_server_comes_back(self):
+        page = PAGE.read_text()
+        consts = [line for line in page.splitlines() if line.startswith(("const FILE_MAX_BYTES", "const SERVER_DOWN", "const COLLECTIONS"))]
+        names = ["timed", "unseen", "fail", "clearSendFailure", "sendItem", "logTalk", "replyPatch", "acceptFiles", "isImageFile", "fileSize",
+                 "fileLink", "fileLinks", "pendingFiles", "noteBox", "remindOffered", "whyNoReminder", "enterSends", "start"]
+        script = self.structure_script() + "\n".join(consts) + "\n" + "\n".join(page_function(name, page) for name in names) + """
+FakeNode.prototype.setAttribute = function (k, v) { this[k] = v; };
+FakeNode.prototype.addEventListener = function (name, fn) { (this.handlers = this.handlers || {})[name] = fn; };
+document.createTextNode = (text) => String(text);
+globalThis.window = globalThis;
+globalThis.setTimeout = () => 0; globalThis.clearTimeout = () => {};
+// The write's outcome is set per step: "down" rejects as fetch does with no server, "refused" as the stand-in does
+// for an HTTP refusal, "ok" goes through.
+let outcome = "ok";
+const write = async () => {
+  if (outcome === "down") throw new TypeError("Failed to fetch");
+  if (outcome === "refused") throw new Error("no document items/i1 to update");
+  return { id: "new" };
+};
+// The store's snapshot and error callbacks. The test calls them as the stand-in's event stream does: the error when
+// the connection drops (and on each failed retry), the snapshot once the server is back.
+const snapshots = [], streamErrors = [];
+const state = { canWrite: true, error: "", loaded: 0, items: [], talk: [], db: {
+  doc: () => ({ update: write }),
+  collection: () => ({ add: write, onSnapshot: (callback, onError) => { snapshots.push(callback); streamErrors.push(onError); } }) } };
+const drafts = {}, editing = new Set(), reminding = {};
+const noticeNew = () => {}, tick = () => {}, showEcho = () => {}, showMirror = () => {};
+function render() {}
+const all = (n) => n.children.filter(c => c instanceof FakeNode).flatMap(c => [c, ...all(c)]);
+const button = (node, label) => all(node).find(n => n.tag === "button" && textOf(n) === label);
+const item = { id: "i1", stream: "s1" };
+const reply = () => sendItem(item, { choice: "", reply: "hi" });
+const note = async () => { drafts["ask:s1"] = { reply: "a note", files: [] }; await button(noteBox({ id: "s1", title: "S" }), "Send").handlers.click(); };
+const lost = new Error("lost the connection to the board's server. Run /board in the session to start it again");
+const disconnect = () => { for (const callback of streamErrors) callback(lost); };
+const snapshot = () => { for (const callback of snapshots) callback({ docs: [] }); };
+(async () => {
+  start(); snapshot();
+  const said = {};
+  outcome = "down"; await reply(); said.down = state.error;
+  outcome = "ok"; await reply(); said.afterSend = state.error;
+  outcome = "down"; await note(); said.noteDown = state.error;
+  disconnect(); said.afterStreamError = state.error;
+  snapshot(); said.afterReconnect = state.error;
+  outcome = "refused"; await reply(); said.refused = state.error;
+  disconnect(); said.refusedAfterStreamError = state.error;
+  snapshot(); said.refusedAfterReconnect = state.error;
+  outcome = "refused"; await reply(); snapshot(); said.refusedAfterSnapshot = state.error;
+  outcome = "ok"; await note(); said.afterNote = state.error;
+  console.log(JSON.stringify(said));
+})();
+"""
+        result = self.run_page_code(script)
+        down = "The board's server is not running. Your text is kept; send it again after /board in the session."
+        refused = "Could not save: no document items/i1 to update. Your text is still in the box."
+        lost = "The board's store reported: lost the connection to the board's server. Run /board in the session to start it again"
+        # No answer at all: the server is down. A later send that goes through clears it.
+        self.assertEqual((result["down"], result["afterSend"]), (down, ""))
+        # The stream's errors while the server stays down leave the text in place; the snapshot after the reconnect clears it.
+        self.assertEqual((result["noteDown"], result["afterStreamError"], result["afterReconnect"]), (down, down, ""))
+        # A refusal is replaced by the lost connection when the stream drops, and that goes with the snapshot.
+        self.assertEqual((result["refused"], result["refusedAfterStreamError"], result["refusedAfterReconnect"]), (refused, lost, ""))
+        # With no drop, a refusal stays through snapshots and goes with the next send that goes through.
+        self.assertEqual((result["refusedAfterSnapshot"], result["afterNote"]), (refused, ""))
+
+    def test_page_clear_send_failure_leaves_other_banners(self):
+        page = PAGE.read_text()
+        consts = [line for line in page.splitlines() if line.startswith("const SERVER_DOWN")]
+        script = "\n".join(consts) + "\n" + page_function("clearSendFailure", page) + """
+const state = { error: "" };
+function render() {}
+const after = (banner) => { state.error = banner; clearSendFailure(); return state.error; };
+const others = [
+  "The board's store reported: lost the connection to the board's server. Run /board in the session to start it again",
+  "The board's store reported: an error",
+  "The board's store did not answer. Reload the page, or run /board in the session.",
+  "Not saved: the card is done.",
+  "Could not save the pin: refused. Pins are read-only for the rest of this visit.",
+  "Could not save the order of the cards: no. The cards are back in their places.",
+];
+console.log(JSON.stringify({ others: others.map(after), kept: others, cleared: [after(SERVER_DOWN), after("Could not save: wrong token. Your text is still in the box.")] }));
+"""
+        result = self.run_page_code(script)
+        self.assertEqual(result["others"], result["kept"])
+        # The two banners a failed write leaves do clear, so the check above is not vacuous.
+        self.assertEqual(result["cleared"], ["", ""])
 
 
 class CliTest(BoardTest):

@@ -53,6 +53,9 @@ TURNS_KEPT = 300
 PAGE = Path(__file__).with_name("board.html")
 PING_SECONDS = 10
 MAX_BODY = 20 * 1024 * 1024
+# How long a closed tab's session stays marked to end, when no waiter of it was connected at the close: its next
+# waiter within this time ends at once. Kept in memory only, so a restart forgets it.
+END_MARK_SECONDS = 600
 ID_LETTERS = string.ascii_lowercase + string.digits
 ISO_START = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
 # Files the person pastes or drops into a reply box. Each is one file in <project>/.claude/board/attachments/, named
@@ -158,6 +161,8 @@ STAND_IN = """
     // The turns that wrote lines on the card, for "Full text": [{id, sid, start, end, text, lines}].
     turns: async (stream) => (await call("GET", "/api/turns?stream=" + encodeURIComponent(stream))).turns,
     ping: () => call("GET", "/api/ping"),
+    // Ends the waiter of the session whose tab the person closed, when one is connected.
+    endWaiter: (session) => call("POST", "/api/end-waiter", { session }),
     // Uploads a pasted or dropped file as it is, and gives back {id, name, type, size}. The server checks its size.
     async attach(file) {
       const headers = { "Content-Type": file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(file.name || ""), "X-Board-Token": TOKEN };
@@ -354,6 +359,7 @@ class Store:
         self.docs = {name: {} for name in COLLECTIONS}
         self.streams = []           # (role, session, queue) for every open event stream
         self.leases = {}            # "collection/id" -> (holder, expires)
+        self.end_marks = {}         # session name -> time.monotonic() until which its next waiter ends at once
         # Session name -> the Claude Code session id its waiter sent. Kept in a file beside the data, so a restarted
         # server still knows the home session's meters file before its waiter reconnects.
         self.claude_ids_file = data_dir.parent / "claude_ids.json"
@@ -525,6 +531,10 @@ class Store:
                     board_platform.replace(temporary, self.claude_ids_file)
                 except OSError:
                     pass  # kept in memory until the server ends
+            # A waiter of a session whose tab was closed while none of its waiters was connected ends at once:
+            # `tabclosed` goes first, before anything it could wake for.
+            if role == "waiter" and self.end_marks.pop(session, 0) > time.monotonic():
+                stream.put(event_text("tabclosed", {}))
             for name in SNAPSHOT_COLLECTIONS:
                 stream.put(event_text("docs", {"collection": name, "docs": self.listing(name)}))
             self.streams.append((role, session, stream))
@@ -537,6 +547,20 @@ class Store:
             self.announce_listening()
             if not self.streams:
                 self.quiet_since = time.monotonic()
+
+    def end_waiter(self, session):
+        """Sends `tabclosed` to the waiter of that session, which then ends. When none is connected (a waiter
+        reconnects after each wake), the session is marked for END_MARK_SECONDS, and its next waiter ends as it
+        connects. Never the home session or an unnamed one. True when a connected waiter was told."""
+        if not session or session == self.home_session():
+            raise Refused(409, "the home session's waiter, or one without a name, is not ended from the page")
+        with self.lock:
+            found = [stream for role, name, stream in self.streams if role == "waiter" and name == session]
+            for stream in found:
+                stream.put(event_text("tabclosed", {}))
+            if not found:
+                self.end_marks[session] = time.monotonic() + END_MARK_SECONDS
+            return bool(found)
 
     def announce_listening(self):
         self.broadcast(event_text("listening", {"sessions": self.waiting_sessions(), "home": self.home_session()}))
@@ -707,6 +731,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, board_explain.explain(self.server.store, body, self.server.explaining))
             except board_explain.Failed as failure:
                 raise Refused(failure.status, str(failure))
+        elif url.path == "/api/end-waiter":
+            # The page asks this after the person closed a session's tab.
+            if not isinstance(body.get("session"), str):
+                raise Refused(400, "session must be a string")
+            self.send_json(200, {"ended": self.server.store.end_waiter(body["session"])})
         elif url.path == "/api/stop":
             # The request names the pid it means to stop. A command that read an older server.json may reach the
             # server that already replaced that one on the same port, which must keep running.

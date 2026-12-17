@@ -36,9 +36,14 @@ Usage: python3 board.py [--project <folder>] <command> ...
   join <folder> --session <name>
                                 makes this folder work on the board of <folder>, as the session <name>
 
-The project folder defaults to the current folder. In a folder that joined another folder's board, every command
-but meters-setup works on that board. Every command but meters-setup, boards, join and mirror starts the server when
-it is not running, and restarts it when it runs an older version of the plugin. mirror reads the data files.
+The project folder is the one --project names, else the nearest folder that holds .claude/board.json, the current
+folder first and then its parents (as git finds a repository). Inside the home folder the search stops at the home
+folder; outside it, it goes up to /. A symlinked folder is searched by its real path. With no such folder, every
+command but meters-setup, boards and join refuses, and starts no server and creates nothing. boards, join and
+meters-setup work on the current folder, or the one --project names. In a folder that joined another folder's board,
+every command but meters-setup works on that board. Every command but meters-setup, boards, join and mirror starts
+the server when it is not running, and restarts it when it runs an older version of the plugin. mirror reads the data
+files.
 """
 
 import argparse
@@ -82,6 +87,7 @@ COMPACT_MAX_AGE = timedelta(minutes=30)  # a compact request older than this is 
 RUN_TIMEOUT_MIN = timedelta(hours=1)
 RUN_TIMEOUT_MAX = timedelta(hours=6)
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]  # repeat.day 0 to 6
+NO_BOARD = "No board here or in a parent folder. Open one with /board, or join one."
 
 
 # The server.
@@ -658,6 +664,10 @@ class NameTaken(Exception):
     """The server refused the stream: a waiter under the same session name already listens."""
 
 
+class TabClosed(Exception):
+    """The person closed this session's tab on the board: the server sent `tabclosed`."""
+
+
 def wait_once(server, session, home, processes):
     """Follows the event stream. Returns (board, replies, due cards, versions per collection) when replies wait or a
     parked card falls due, or None when the session is gone. Each read is bounded by the next due time, so a card
@@ -689,6 +699,8 @@ def wait_once(server, session, home, processes):
                 raise  # no line within STREAM_TIMEOUT: the caller reconnects
             if not alive(processes):
                 return None
+            if name == "tabclosed":
+                raise TabClosed()
             if name == "docs":
                 board[payload["collection"]] = [dict(doc["data"], id=doc["id"]) for doc in payload["docs"]]
                 versions[payload["collection"]] = {doc["id"]: doc["version"] for doc in payload["docs"]}
@@ -699,13 +711,14 @@ def wait_once(server, session, home, processes):
         connection.close()
 
 
-def wait(folder, session):
-    """Waits from the folder the command was run in. A join is resolved again at every pass, so a waiter whose home
-    board is gone exits with the reason and never starts a server in its folder."""
+def wait(given, session):
+    """Waits from the folder the command was run in, or the one --project names (`given`). The pointer is looked up
+    again at every pass, and a join resolved again: a waiter whose pointer is gone exits with NO_BOARD, and one whose
+    home board is gone exits with the reason. Neither starts a server in its folder."""
     processes = watched_processes()
     refused_since = None
     while True:
-        project, _ = board_folder(folder)
+        project, _ = board_folder(board_project(given))
         home = pointer(project).get("session")
         server = connect(project)
         try:
@@ -720,6 +733,9 @@ def wait(folder, session):
             else:
                 time.sleep(1)
                 continue
+        except TabClosed:
+            print("The person closed this session's tab on the board: stop listening.")
+            sys.exit(4)
         except (OSError, http.client.HTTPException):
             refused_since = None
             if not alive(processes):
@@ -1426,7 +1442,7 @@ def query_value(text):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="The session's side of the board.")
-    parser.add_argument("--project", default=".")
+    parser.add_argument("--project")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("start")
     get = commands.add_parser("get")
@@ -1466,10 +1482,40 @@ def parse_arguments():
     return parser.parse_args()
 
 
+def find_project(start):
+    """The nearest folder that holds .claude/board.json: `start`, else the nearest of its parents, by real path. The
+    search stops at the home folder, so a board.json in the home folder's parent or above is never found from inside
+    it. Outside the home folder it goes up to /. None when no folder holds one. Only board.py's commands search
+    upward: the meters feed and the Stop hook take their folder as it is, so the sessions in the folders below a
+    board do not feed it."""
+    ceiling = Path.home().resolve().parent
+    folder = Path(start).resolve()
+    for candidate in [folder, *folder.parents]:
+        if candidate == ceiling:
+            return None
+        if (candidate / ".claude" / "board.json").is_file():
+            return candidate
+    return None
+
+
+def board_project(given):
+    """The folder with the board's pointer: the folder --project names, else the nearest one from the current folder
+    up. Exits with NO_BOARD when that folder has no pointer, before anything is started or written."""
+    if given is not None:
+        project = Path(given).resolve()
+        found = project if (project / ".claude" / "board.json").is_file() else None
+    else:
+        found = find_project(Path.cwd())
+    if found is None:
+        sys.exit(NO_BOARD)
+    return found
+
+
 def main():
     board_platform.utf8_console()
     args = parse_arguments()
-    project = Path(args.project).resolve()
+    # boards, join and meters-setup need no board: they work on the folder itself.
+    project = Path(args.project or ".").resolve()
     if args.command == "meters-setup":
         meters_setup(project, args.undo, args.yes)
         return
@@ -1480,8 +1526,9 @@ def main():
         join(project, args.folder, args.session)
         return
     if args.command == "wait":
-        wait(project, args.session)
+        wait(args.project, args.session)
         return
+    project = board_project(args.project)
     project, default_session = board_folder(project)
     if args.command == "mirror":
         write_mirror(project, args.off)

@@ -111,6 +111,7 @@ header.top h1 { font-size: 22px; font-weight: 600; margin: 0; letter-spacing: -0
 .sessionchip { flex: none; font-family: var(--mono); font-size: 12px; padding: 1px 9px; border-radius: 10px; white-space: nowrap; background: var(--idle-soft); color: var(--idle); }
 .sessionchip.running { background: var(--accent-soft); color: var(--accent); }
 .sessionchip.listening { background: var(--ok-soft); color: var(--ok); }
+.sessionchip.notlistening { background: var(--bad-soft); color: var(--bad); }
 /* The read-only copy's chip, beside the title: muted while Claude publishes, red with a link once published. */
 .mirrorchip { flex: none; font-family: var(--mono); font-size: 12px; padding: 1px 9px; border-radius: 10px; white-space: nowrap; background: var(--idle-soft); color: var(--idle); text-decoration: none; }
 a.mirrorchip.published { background: var(--bad); color: var(--bg); }
@@ -220,18 +221,27 @@ select.line.schedkind, input.line.schednum { width: auto; padding: 4px 8px; }
 .pill.new { background: var(--accent); color: var(--bg); }
 .stream-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
 /* Split view, a viewer's choice (the toggle after Expand all): the list of cards at the left, a handle that resizes
-   it, and the chosen card, open, at the right. The window still scrolls the page and the card, as in the stacked
-   view; the list stays under the page header (--head-h) with a scroll of its own. The Width cap does not apply. The
-   list's width (--list-w, set by the handle) stays between 240px and half the page, a third when not set. Its height
-   leaves out the header and 48px, the space above the list at the page's top (the page's padding and the gap under
-   the header, about 44px) and a little room, so it fits the window before the page scrolls too. 100vh is divided by
-   the Size zoom, which would otherwise multiply it past the window's bottom. */
+   it, and the chosen card, open, at the right. The page itself does not scroll: the header, the session tabs and the
+   New work stream form when it is open stay at the top, with less space between their rows, and the list and the
+   pane fill the rest of the window, each with a scroll of its own. The Log sits at the end of the list, after the
+   Archive fold. The Width cap does not apply. The list's width (--list-w, set by the handle) stays between 240px and
+   half the page, a third when not set. 100vh is divided by the Size zoom, which would otherwise multiply it past the
+   window's bottom; the body's height leaves out its two 8px margins, so the page is exactly the window's height.
+   Only when the header and an open New work stream form leave the list and the pane less than 240px does the page
+   scroll, so the form can be reached.
+   Inside the pane an open card's title row and tabs stick at the pane's top: --head-h is 0 there. */
 :root[data-view="split"] .wrap { max-width: none; }
-.split.on { display: grid; grid-template-columns: clamp(240px, var(--list-w, calc(100% / 3)), 50%) 14px minmax(0, 1fr); align-items: start; }
+:root[data-view="split"] body { box-sizing: border-box; margin-block: 8px; height: calc(100vh / var(--page-zoom, 1) - 16px); padding-bottom: 12px; }
+:root[data-view="split"] .wrap { height: 100%; gap: 8px; }
+:root[data-view="split"] .pagehead { gap: 6px; }
+:root[data-view="split"] .pagehead.sticky { padding-bottom: 0; }
+:root[data-view="split"] header.top { padding-bottom: 6px; }
+.split.on { flex: 1 1 auto; min-height: 240px; display: grid; grid-template-columns: clamp(240px, var(--list-w, calc(100% / 3)), 50%) 14px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.split.on .splitpane { overflow-y: auto; min-height: 0; --head-h: 0px; }
 .split.on .splitpane > h2 { display: none; }
-.splitlist, .splithandle { position: sticky; top: var(--head-h, 0px); max-height: calc(100vh / var(--page-zoom, 1) - var(--head-h, 0px) - 48px); }
-.splitlist { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 1px; }
-.splithandle { height: calc(100vh / var(--page-zoom, 1) - var(--head-h, 0px) - 48px); cursor: col-resize; touch-action: none; }
+.splitlist { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; padding: 1px; }
+.splitlist > section { flex: none; }
+.splithandle { position: relative; cursor: col-resize; touch-action: none; }
 .splithandle::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 2px; background: var(--line); }
 .splithandle:hover::before, .splithandle:focus-visible::before { background: var(--accent); }
 .splithandle:focus-visible { outline: none; }
@@ -240,7 +250,8 @@ select.line.schedkind, input.line.schednum { width: auto; padding: 4px 8px; }
 .splitrow.need { border-color: var(--warn); }
 .splitrow.unread { border-color: var(--accent); }
 .splitrow:hover { background: var(--surface); }
-.splitrow[aria-current="true"] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+/* The chosen row: the background tint and a frame twice as thick in the row's own colour (needs you, new or plain). */
+.splitrow[aria-current="true"] { background: var(--accent-soft); border-width: 2px; padding: 7px 9px; }
 .rowline { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
 .rowline .wno { margin-right: 0; cursor: inherit; }
 .rowline .pill { flex: none; }
@@ -266,6 +277,11 @@ select.line.schedkind, input.line.schednum { width: auto; padding: 4px 8px; }
 .sessiontab { display: inline-flex; align-items: center; }
 .sessiontab:hover .titlepen { opacity: 1; }
 .sessiontab .titlepen { margin: 0 4px 0 -8px; }
+/* The x that closes another session's tab, after its pencil, shown the same way. */
+.sessiontab .tabclose { margin-left: -4px; font-size: 16px; line-height: 14px; }
+/* The mark after the name of a session that is not listening (see notListening). */
+.tab .deafmark { font-family: var(--mono); font-size: 11px; margin-left: 6px; color: var(--bad); }
+.tabask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 10px; font-size: 13px; }
 input.line.tabbox { width: 22ch; margin: 3px 8px; padding: 3px 8px; font-size: 13px; }
 .scene { perspective: 1400px; }
 .face { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; transform-origin: center; backface-visibility: hidden; }
@@ -318,6 +334,7 @@ input.line:focus-visible, select.line:focus-visible { outline: 2px solid var(--a
 .item-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
 .item-title { font-weight: 600; font-size: 15px; text-wrap: balance; flex: 1 1 260px; min-width: 0; }
 .chip { font-family: var(--mono); font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--idle-soft); color: var(--idle); white-space: nowrap; }
+.chip.owner.notlistening { background: var(--bad-soft); color: var(--bad); }
 .said { border-left: 2px solid var(--line); padding: 2px 0 2px 12px; display: flex; flex-direction: column; gap: 2px; }
 .said .who { font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 .said.claude { border-left-color: var(--accent); }
@@ -530,7 +547,7 @@ applyWidth(storedChoice("board-width", WIDTHS, "wide"));
   <div class="split" id="split">
     <nav class="splitlist" id="splitList" aria-label="Work streams" hidden></nav>
     <div class="splithandle" id="splitHandle" role="separator" aria-orientation="vertical" aria-label="Width of the list" title="Drag, or use the arrow keys, to resize the list. Double-click for a third of the page." tabindex="0" hidden></div>
-    <section class="splitpane">
+    <section class="splitpane" id="splitPane">
       <h2>Work streams</h2>
       <div class="stack" id="streams"><div class="empty">Loading the board…</div></div>
     </section>
@@ -573,6 +590,35 @@ function waits(session) { return !!session && listening.sessions.includes(sessio
 // The session a card belongs to: its owner when that is set and is not the home session's name, else the home
 // session ("" while the server has not named it). A card stored with the home session's name is a home card.
 function cardSession(s) { return s.owner && s.owner !== listening.home ? s.owner : listening.home; }
+// A session that owns a card on the board and has had no waiter connected for a minute is "not listening": its replies
+// wait until it listens again. The minute keeps a reconnect, a restarted waiter or a restarted server, from showing
+// the mark. A busy session (see isBusy) gets ten minutes: its waiter ends at every wake and comes back once the
+// session has handled the reply. The page counts from when it saw the session's waiter leave, or from when it opened
+// for a session it never saw listening.
+const NOT_LISTENING_AFTER_MS = 60000;
+const BUSY_AWAY_MS = 600000;
+const pageOpenedAt = Date.now();
+const leftAt = {};  // session name -> Date.now() when the page last saw its waiter leave
+function listeningChanged(now) {
+  for (const name of listening.sessions) if (!now.sessions.includes(name)) leftAt[name] = Date.now();
+  listening = now;
+  // The moments a session that just left would get the mark, idle or busy.
+  setTimeout(render, NOT_LISTENING_AFTER_MS);
+  setTimeout(render, BUSY_AWAY_MS);
+  render();
+}
+// Busy: one of the session's cards on the board runs, or holds an answered item not closed yet, read or not.
+function isBusy(session) {
+  const cards = state.streams.filter(s => !s.archived && cardSession(s) === session), ids = new Set(cards.map(s => s.id));
+  return cards.some(s => s.state === "running") || state.items.some(i => ids.has(i.stream) && i.status === "answered");
+}
+function notListening(session) {
+  if (!session || waits(session)) return false;
+  if (!state.streams.some(s => !s.archived && cardSession(s) === session)) return false;
+  const since = session in leftAt ? leftAt[session] : pageOpenedAt;
+  return Date.now() - since >= (isBusy(session) ? BUSY_AWAY_MS : NOT_LISTENING_AFTER_MS);
+}
+function notListeningTip(session) { return "No waiter of " + session + " is connected: replies wait until it listens again."; }
 
 function pad(n) { return String(n).padStart(2, "0"); }
 
@@ -1790,7 +1836,7 @@ function showLines(id, first) {
   chat.first = first; render();
   if (shorter) { keepCardInView(id); return; }
   const again = before && document.getElementById(before.id);
-  if (again) window.scrollBy(0, again.getBoundingClientRect().top - before.top);
+  if (again) scrollCards(cardPane(), again.getBoundingClientRect().top - before.top);
 }
 // The lines whose text holds the search, as indexes into `texts`. Plain text, case ignored. None for an empty search.
 function chatMatches(texts, find) {
@@ -1942,25 +1988,26 @@ function chatStatus(item, listeningNow) {
   if (!unseen(item)) return "Claude is working on this";
   return listeningNow ? "Claude's session is listening" : "Waiting for Claude's next turn";
 }
-// Chat opens at its newest line: when the end of the card's tab is below the window, or under the card's note box,
-// the window scrolls down just far enough to show it.
+// Chat opens at its newest line: when the end of the card's tab is below the window (in split view, the pane), or
+// under the card's note box, the cards scroll down just far enough to show it.
 function showNewest(id) {
   const head = document.getElementById("head-" + id), card = head && head.closest(".stream");
   const scene = card && card.querySelector(".scene");
   if (!scene) return;
-  const below = scene.getBoundingClientRect().bottom - (window.innerHeight - stuckHeight(card.querySelector(".notebar")));
-  if (below > 0) window.scrollBy(0, below);
+  const pane = cardPane();
+  const below = scene.getBoundingClientRect().bottom - (cardsBottom(pane) - stuckHeight(card.querySelector(".notebar")));
+  if (below > 0) scrollCards(pane, below);
 }
 
-// After a card's tab or its chat got shorter: when the card now ends above the window's bottom while its top is
-// scrolled away, the window scrolls back to show as much of the card as fits. A card that still fills the window, or
-// whose top is in view, stays put.
+// After a card's tab or its chat got shorter: when the card now ends above the window's bottom (in split view, the
+// pane's) while its top is scrolled away, the cards scroll back to show as much of the card as fits. A card that
+// still fills the window, or whose top is in view, stays put.
 function keepCardInView(id) {
   const head = document.getElementById("head-" + id), card = head && head.closest(".stream");
   if (!card) return;
-  const r = card.getBoundingClientRect();
-  const shift = headScroll(r.top, r.bottom, headerBottom(), window.innerHeight);
-  if (shift) window.scrollBy(0, shift);
+  const r = card.getBoundingClientRect(), pane = cardPane();
+  const shift = headScroll(r.top, r.bottom, cardsTop(pane), cardsBottom(pane));
+  if (shift) scrollCards(pane, shift);
 }
 // How far to scroll after a card's content changed: back up until the card's bottom reaches the window's bottom or its
 // top is right under the page header, whichever comes first, and 0 when neither leaves room. All in window pixels.
@@ -2120,7 +2167,8 @@ function statePill(s, f) {
   if (waiting) pill.title = "Claude has read your reply and is working on it.";
   return pill;
 }
-// The "needs you" and "new" pills, on the card's head and its row in the list.
+// The "needs you" and "new" pills on the card's head. A row in the split view's list shows neither: its "your move"
+// pill and its frame say both.
 function newsPills(f) {
   const pills = [];
   if (f.open.length) pills.push(el("span", "pill needs", f.open.length + " need" + (f.open.length === 1 ? "s" : "") + " you"));
@@ -2183,15 +2231,17 @@ function renderStream(s, inPane) {
   return card;
 }
 
-// The session chip, first match wins: "running" while a card on the board runs, or while the home session works on a
-// reply it has read (an answered item on one of its cards, stamped seen and not closed yet); "listening" while the
-// home session's waiter is connected; else "away".
+// The session chip, first match wins: "not listening" while the home session is marked so (see notListening), as its
+// cards' chips and its tab are; "running" while a card on the board runs, or while the home session works on a reply
+// it has read (an answered item on one of its cards, stamped seen and not closed yet); "listening" while the home
+// session's waiter is connected; else "away". `look` is the chip's class.
 function sessionStatus(streams, items) {
+  if (notListening(listening.home)) return { text: "not listening", look: "notlistening", title: notListeningTip(listening.home) };
   const home = new Set(streams.filter(s => cardSession(s) === listening.home).map(s => s.id));
   const working = items.some(i => home.has(i.stream) && i.status === "answered" && !unseen(i));
-  if (working || streams.some(s => !s.archived && s.state === "running")) return { text: "running", title: "" };
-  if (waits(listening.home)) return { text: "listening", title: "" };
-  return { text: "away", title: "No session is listening. Replies are read at Claude's next turn." };
+  if (working || streams.some(s => !s.archived && s.state === "running")) return { text: "running", look: "running", title: "" };
+  if (waits(listening.home)) return { text: "listening", look: "listening", title: "" };
+  return { text: "away", look: "away", title: "No session is listening. Replies are read at Claude's next turn." };
 }
 // The title row: the title, with its full text as the tooltip since a short row cuts it, the chip with the number
 // of items that need the person, which the browser tab's title and the installed app's badge show too, hidden at 0,
@@ -2208,7 +2258,7 @@ function renderBar() {
   const title = document.getElementById("boardTitle");
   title.textContent = boardTitle(); title.title = boardTitle();
   const session = sessionStatus(state.streams, state.items), sessionChip = document.getElementById("listening");
-  sessionChip.className = "sessionchip " + session.text; sessionChip.textContent = session.text; sessionChip.title = session.title;
+  sessionChip.className = "sessionchip " + session.look; sessionChip.textContent = session.text; sessionChip.title = session.title;
   drawMirror();
   drawLastChange();
   fitHeader();
@@ -2251,6 +2301,15 @@ function headerBottom() {
 }
 // The height of a card's sticky part (its title row, tab row or note box), 0 when it does not stick (a short or narrow window).
 function stuckHeight(node) { return node && getComputedStyle(node).position === "sticky" ? node.getBoundingClientRect().height : 0; }
+// The cards scroll with the window in the stacked view, and inside the pane in the split view, where the page does
+// not scroll. cardPane() is that pane while the split view is drawn, else null. The part of the window the cards
+// show in, in window pixels: from the pane's top, or the sticky header's bottom, to the pane's bottom, or the
+// window's. scrollCards scrolls them by a number of window pixels; a pane's scrollTop is in the page's own pixels,
+// which the Size zoom scales.
+function cardPane() { return document.documentElement.dataset.view === "split" ? document.getElementById("splitPane") : null; }
+function cardsTop(pane) { return pane ? pane.getBoundingClientRect().top : headerBottom(); }
+function cardsBottom(pane) { return pane ? pane.getBoundingClientRect().bottom : window.innerHeight; }
+function scrollCards(pane, shift) { if (pane) pane.scrollTop += shift / pageZoom(); else window.scrollBy(0, shift); }
 // The scroll position that shows a target centred in the part of the window below the header, with its top never
 // under the header when the target is taller than that part.
 function centredScroll(scrollY, top, height, viewHeight, headBottom) {
@@ -2262,11 +2321,12 @@ function scrollToTarget(target) {
   const face = target.closest(".face");
   Promise.allSettled(face && face.getAnimations ? face.getAnimations().map(a => a.finished) : []).then(() => {
     if (!target.isConnected) return;
-    const r = target.getBoundingClientRect(), card = target.closest(".stream");
+    const r = target.getBoundingClientRect(), card = target.closest(".stream"), pane = cardPane();
     const stuck = card ? [card.querySelector(":scope > .stream-head"), card.querySelector(":scope > .tabs"), card.querySelector(".chatfind")] : [];
-    const top = headerBottom() + (stuck.some(part => part && part.contains(target)) ? 0 : stuck.reduce((sum, part) => sum + stuckHeight(part), 0));
+    const top = cardsTop(pane) + (stuck.some(part => part && part.contains(target)) ? 0 : stuck.reduce((sum, part) => sum + stuckHeight(part), 0));
     const bottom = card ? stuckHeight(card.querySelector(".notebar")) : 0;
-    window.scrollTo({ top: centredScroll(window.scrollY, r.top, r.height, window.innerHeight - bottom, top), behavior: "smooth" });
+    if (pane) pane.scrollBy({ top: centredScroll(0, r.top, r.height, cardsBottom(pane) - bottom, top) / pageZoom(), behavior: "smooth" });
+    else window.scrollTo({ top: centredScroll(window.scrollY, r.top, r.height, window.innerHeight - bottom, top), behavior: "smooth" });
   });
 }
 // The heights of an open card's sticky parts, as variables on the card (on the Chat face for --find-h): --title-h (the tab
@@ -2282,8 +2342,9 @@ function watchCardParts() {
 function render() {
   if (dragging) return;  // the drop draws the page again
   const active = document.activeElement; const keep = active && active.id ? { id: active.id, a: active.selectionStart, b: active.selectionEnd } : null;
-  const y = window.scrollY;
-  const anchor = readingAnchor(); const orderBefore = liveCards().map(c => c.dataset.stream).join("\n");
+  // In split view the pane's scroll is kept, and the order of the cards moves nothing: the pane holds one card.
+  const pane = cardPane(), y = pane ? pane.scrollTop : window.scrollY;
+  const anchor = pane ? null : readingAnchor(); const orderBefore = liveCards().map(c => c.dataset.stream).join("\n");
   drawView();
   const err = document.getElementById("err"); err.hidden = !state.error; err.textContent = state.error;
   const sb = document.getElementById("streams");
@@ -2309,9 +2370,12 @@ function render() {
   renderLog();
   // A row of the split view's list takes the focus back without scrolling the list, which drawSplit put back in place.
   if (keep) { const e = document.getElementById(keep.id); if (e) { e.focus({ preventScroll: !!e.closest("#splitList") }); try { e.setSelectionRange(keep.a, keep.b); } catch (x) {} } }
-  window.scrollTo(0, y);
+  // The window, or in split view the pane, goes back where it was. A switch between the views starts at the top.
+  const paneNow = cardPane();
+  if (paneNow) paneNow.scrollTop = pane ? y : 0;
+  else window.scrollTo(0, pane ? 0 : y);
   // Only a change of order moves the card being read. An archived card is no longer in the list and moves nothing.
-  if (anchor && liveCards().map(c => c.dataset.stream).join("\n") !== orderBefore) {
+  if (anchor && !paneNow && liveCards().map(c => c.dataset.stream).join("\n") !== orderBefore) {
     const card = liveCards().find(c => c.dataset.stream === anchor.id);
     window.scrollBy(0, scrollShift(anchor.top, card ? card.getBoundingClientRect().top : null));
   }
@@ -2632,12 +2696,13 @@ function logEntries() {
   return timed.concat(all.filter(e => isNaN(e.time)));
 }
 // Opens the card a log line belongs to: expands it (in split view, chooses it), opens the archive when the card is
-// archived, and scrolls to it.
+// archived, and scrolls to it. In split view the list stays where it is, so the Log at its end stays in view.
 function openFromLog(s) {
   expanded[s.id] = true; chooseCard(s.id);
   if (s.archived) document.getElementById("archiveFold").open = true;
   render();
-  showRow(s.id);
+  // In split view the pane kept the scroll of the card it showed before: the new card starts at its top.
+  if (cardPane()) showChosen(s.id);
   const head = document.getElementById("head-" + s.id);
   if (head) { head.classList.add("flash"); scrollToTarget(head); }
 }
@@ -2913,6 +2978,9 @@ function drawView() {
   document.getElementById("splitList").hidden = !split; document.getElementById("splitHandle").hidden = !split;
   document.getElementById("split").classList.toggle("on", split);
   if (split) document.documentElement.dataset.view = "split"; else delete document.documentElement.dataset.view;
+  // drawSplit puts the Log at the end of the list; the stacked view has it after the archive.
+  const archiveSec = document.getElementById("archiveSec"), logSec = document.getElementById("logSec");
+  if (!split && logSec.previousElementSibling !== archiveSec) archiveSec.after(logSec);
 }
 function setView(view) { viewChoice = view; keepChoice("board-view", view); render(); }
 document.getElementById("viewToggle").addEventListener("click", () => setView(viewChoice === "split" ? "stacked" : "split"));
@@ -2934,30 +3002,33 @@ function selectCard(id) {
   chooseCard(id); render();
   if (changed) showChosen(id);
 }
-function showChosen(id) { window.scrollTo(0, 0); if (tabs[id] === "talk") showNewest(id); }
-// A row of the list: the number, the title (cut) and the pills of the card's head; the summary, one line; what comes
-// next, the parked or recurring line when there is one, else the card's next step, with the last change at the right.
+function showChosen(id) { const pane = cardPane(); if (pane) pane.scrollTop = 0; if (tabs[id] === "talk") showNewest(id); }
+// A row of the list: the number, the title (cut) and the pills of the card's head but "new"; the summary, one line;
+// what comes next, the parked or recurring line when there is one, else the card's next step, with the last change
+// at the right. Its tooltip gives the title, the summary and what comes next whole, one to a line.
 function listRow(s) {
   const f = facts(s);
   const row = el("button", "splitrow" + (f.open.length ? " need" : f.unread ? " unread" : "")); row.id = "row-" + s.id; row.dataset.stream = s.id;
   if (s.id === chosenId) row.setAttribute("aria-current", "true");
   const first = el("span", "rowline");
   if (hasNumber(s)) first.append(el("span", "wno", cardLabel(s)));
-  const title = el("span", "rowtitle", s.title || s.id); title.title = s.title || s.id;
-  first.append(title, statePill(s, f), ...newsPills(f));
+  first.append(el("span", "rowtitle", s.title || s.id), statePill(s, f));
   row.append(first);
-  if (s.summary) row.append(timed("span", "rowtext", s.summary));
+  const summary = s.summary ? timed("span", "rowtext", s.summary) : null;
+  if (summary) row.append(summary);
   const last = el("span", "rowline"), parked = parkedNote(s), repeats = recurringNote(s);
-  if (parked) last.append(el("span", "rowtext" + (parked.overdue ? " overdue" : ""), parked.text));
-  else if (repeats) last.append(el("span", "rowtext", repeats));
-  else last.append(s.next ? timed("span", "rowtext", s.next) : el("span", "rowtext"));
-  last.append(el("span", "stream-meta", stamp(s)));
+  const next = parked ? el("span", "rowtext" + (parked.overdue ? " overdue" : ""), parked.text)
+    : repeats ? el("span", "rowtext", repeats)
+    : s.next ? timed("span", "rowtext", s.next) : el("span", "rowtext");
+  last.append(next, el("span", "stream-meta", stamp(s)));
   row.append(last);
+  row.title = [s.title || s.id, summary ? summary.textContent : "", next.textContent].filter(Boolean).join("\n");
   row.addEventListener("click", () => selectCard(s.id));
   return row;
 }
 // The list and the pane, drawn again on every render. The list keeps its scroll position. The archive fold in the
-// list opens and closes with the stacked view's archive fold. Returns whether the chosen card fell back to another.
+// list opens and closes with the stacked view's archive fold; the Log follows it. Returns whether the chosen card
+// fell back to another.
 function drawSplit(live, old) {
   const list = document.getElementById("splitList"), archiveFold = document.getElementById("archiveFold");
   const before = chosenId;
@@ -2971,6 +3042,7 @@ function drawSplit(live, old) {
     fold.addEventListener("toggle", () => { if (fold.open !== archiveFold.open) { archiveFold.open = fold.open; render(); } });
     rows.push(fold);
   }
+  rows.push(document.getElementById("logSec"));
   list.replaceChildren(...rows);
   list.scrollTop = scrolled;
   const chosen = live.concat(old).find(s => s.id === chosenId);
@@ -3051,7 +3123,8 @@ function chosenSession() {
 function inSession(s, session) { return session === null || cardSession(s) === session; }
 // Each tab counts the open items that need the person on its cards on the board, and shows nothing at 0. A session's
 // tab shows its label when the person gave it one, with the session's name as the tooltip, and has a pencil beside
-// it, outside the tab, where the page can write.
+// it, outside the tab, where the page can write; a session's tab other than the home session's also has an x that
+// closes it (see closeSessionTab), once the server has named the home session.
 function drawSessionTabs() {
   const row = document.getElementById("sessionTabs"), names = tabSessions(), chosen = chosenSession();
   row.hidden = !sessionTabsOn || names.length < 2;
@@ -3060,6 +3133,7 @@ function drawSessionTabs() {
     const need = state.streams.filter(s => !s.archived && inSession(s, session)).reduce((n, s) => n + facts(s).open.length, 0);
     const t = el("button", "tab" + (need ? " hot" : ""), label); t.id = "sessiontab-" + (session === null ? "*" : session);
     t.setAttribute("role", "tab"); t.setAttribute("aria-selected", String(chosen === session));
+    if (notListening(session)) { const mark = el("span", "deafmark", "not listening"); mark.title = notListeningTip(session); t.append(mark); }
     if (need) t.append(el("span", "n", need));
     t.addEventListener("click", () => {
       try { if (session === null) localStorage.removeItem("board-session-tab"); else localStorage.setItem("board-session-tab", session === listening.home ? "" : session); } catch (e) {}
@@ -3070,10 +3144,12 @@ function drawSessionTabs() {
   const sessionTab = (name) => {
     const wrap = el("span", "sessiontab"); wrap.setAttribute("role", "presentation");
     if (name in relabeling) { wrap.append(tabLabelBox(name)); return wrap; }
+    if (name === closingTab) { wrap.append(closeTabAsk(name)); return wrap; }
     const label = sessionLabel(name), t = tab(name, label || name || "home session");
     if (label) t.title = name;
     wrap.append(t);
     if (name && state.canWrite) wrap.append(tabPencil(name));
+    if (name && listening.home && name !== listening.home && state.canWrite) wrap.append(tabCloser(name));
     return wrap;
   };
   row.replaceChildren(tab(null, "All"), ...names.map(sessionTab));
@@ -3090,10 +3166,12 @@ function sessionLabel(name) { const label = sessionLabels()[name]; return typeof
 // "label (name)" for a labelled session, else its name.
 function sessionChoiceLabel(name) { const label = sessionLabel(name); return label ? label + " (" + name + ")" : name; }
 // A card's session chip: the session's label when it has one, with the name as the tooltip, else the name, or
-// "home session" while the server has not named the home session.
+// "home session" while the server has not named the home session. A session that is not listening gets the chip's
+// "not listening" look, with the reason as the tooltip.
 function ownerChip(name) {
   const label = sessionLabel(name), chip = el("span", "chip owner", label || name || "home session");
   if (label) chip.title = name;
+  if (notListening(name)) { chip.className += " notlistening"; chip.title = notListeningTip(name); }
   return chip;
 }
 // Relabeling a tab works as renaming a card: `relabeling` holds the text typed so far per session name, so a
@@ -3140,6 +3218,45 @@ async function saveTabLabel(name) {
   };
   try { await write().catch((e) => { if (/ is at version /.test(e && e.message)) return write(); throw e; }); clearSendFailure(); }
   catch (e) { relabeling[name] = typed; fail(e); }
+}
+// Closing a session's tab: the x beside it asks in the tab's place, Close or Cancel. Close archives the session's open
+// cards in one write, their owner kept, then asks the server to end that session's waiter: at once when it is
+// connected, else as its next waiter connects (a waiter reconnects after every wake). The tab then goes by the rule
+// that draws it: no waiter and no open card. A new card or a new waiter of that session brings it back. The home
+// session's tab never closes.
+let closingTab = null;
+function tabCloser(name) {
+  const b = el("button", "titlepen tabclose", "\u00d7");
+  b.title = "Close the tab"; b.setAttribute("aria-label", "Close the tab of session " + name);
+  b.addEventListener("click", () => { closingTab = name; render(); const cancel = document.getElementById("tabclose-cancel"); if (cancel) cancel.focus(); });
+  return b;
+}
+function openCardsOf(name) { return state.streams.filter(s => !s.archived && cardSession(s) === name); }
+// The open asks are counted when there are any. The button named is the one an archived card has.
+function closeTabQuestion(label, count, asks) {
+  if (!count) return "Close the tab of " + label + "? It has no open cards.";
+  const waiting = asks ? " (" + asks + " ask" + (asks === 1 ? "" : "s") + " waiting for you)" : "";
+  return "Close the tab of " + label + "? Its " + count + " open card" + (count === 1 ? "" : "s") + waiting + (count === 1 ? " goes" : " go") +
+    " to the archive; \u201cBring back to the board\u201d brings " + (count === 1 ? "it" : "them") + " back.";
+}
+function closeTabAsk(name) {
+  const ask = el("span", "tabask");
+  const close = el("button", "small", "Close"), cancel = el("button", "small", "Cancel"); cancel.id = "tabclose-cancel";
+  close.addEventListener("click", () => closeSessionTab(name));
+  cancel.addEventListener("click", () => { closingTab = null; render(); });
+  const cards = openCardsOf(name), asks = cards.reduce((n, s) => n + facts(s).open.length, 0);
+  ask.append(el("span", null, closeTabQuestion(sessionLabel(name) || name, cards.length, asks)), close, cancel);
+  return ask;
+}
+async function closeSessionTab(name) {
+  closingTab = null; render();
+  if (!name || name === listening.home) return;
+  const cards = openCardsOf(name);
+  try {
+    if (cards.length) await state.db.batch(cards.map(s => ({ op: "update", collection: "streams", doc_id: s.id, data: { archived: true } })));
+    if (window.board) await window.board.endWaiter(name);
+    clearSendFailure();
+  } catch (e) { fail(e); }
 }
 const newForm = document.getElementById("newForm");
 // The form opens with the chosen tab's session, when there is one.
@@ -3383,7 +3500,7 @@ installApp.addEventListener("click", async () => {
     render();
   }).catch(() => {});
   // Whether a waiter of the session is connected, so a reply wakes Claude at once.
-  if (window.board) window.board.onListening(now => { listening = now; render(); });
+  if (window.board) window.board.onListening(listeningChanged);
   if (window.board && window.board.onTurn) window.board.onTurn(turnsChanged);
 })();
 </script>

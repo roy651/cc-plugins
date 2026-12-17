@@ -61,14 +61,15 @@ quotes: the shell drops backslashes that are not quoted. The session meters are 
 
 ## Open a board
 
-1. Check for an existing one first: `.claude/board.json` in the project folder holds `{"mode": "local", "title":
-   ..., "session": ...}`, where `session` names the home session (see "Several sessions on one board").
-   If it is there, use that board and follow "Resume a board". A pointer with a `url` and no `mode` is a board on
-   claude.ai: follow "Move a claude.ai board here". Never open a second board for the same project unless the
-   person asks.
-2. In a folder with no `.claude/board.json`, run `board.py boards` first. When it prints nothing, go on with step 3.
-   When it prints boards, ask the person one question that lists them (title, folder, running or not): open a new
-   board here, or join one of them. To join one:
+1. Check for an existing one first: run `board.py status`. It finds `.claude/board.json` in this folder or the
+   nearest parent folder that has one. The pointer holds `{"mode": "local", "title": ..., "session": ...}`, where
+   `session` names the home session (see "Several sessions on one board"). When `status` finds one, here or in a
+   parent folder, that is this session's board: follow "Resume a board", and never offer a new board or a join. A
+   pointer with a `url` and no `mode` is a board on claude.ai: follow "Move a claude.ai board here". Never open a
+   second board for the same project unless the person asks.
+2. When `status` says "No board here or in a parent folder", run `board.py boards` first. When it prints nothing,
+   go on with step 3. When it prints boards, ask the person one question that lists them (title, folder, running or
+   not): open a new board here, or join one of them. To join one:
    - Take a session name: the folder's name, unless the person gives another. It must differ from that board's home
      session and from the owners already on its cards (read them in `<folder>/.claude/board/data/streams/`).
    - Run `board.py join <folder> --session <name>`. It writes `.claude/board.json` here as `{"mode": "joined",
@@ -78,7 +79,7 @@ quotes: the shell drops backslashes that are not quoted. The session meters are 
      <title> --owner <name>`), add them only when the person agrees, and start `board.py wait --session <name>`.
      Never seed the board.
 
-   A folder that has a `.claude/board.json` is never asked.
+   A folder in which `board.py status` finds a board, here or in a parent folder, is never asked.
 3. The title is the one the person gave, or else the project folder's name.
 4. Write `.claude/board.json` with `"mode": "local"`, the title and the session name.
 5. Seed the board with one `board.py batch`: the `meta/board` document with the title and `lastNo`, one `streams`
@@ -106,6 +107,10 @@ On `/board` in a session that has not used the board yet, or when the person say
    session is the session it names, on the board of the folder in `board`: every `board.py` command run here works
    on that board, the waiter runs as `wait --session <that name>`, and step 4 is left to the home session. When
    `board.py` says the joined board is gone, tell the person what it says.
+   `board.py` finds the pointer as git finds a repository: in the current folder or the nearest parent folder that
+   has one, so a session that moved into a subfolder keeps its board. With none, every command but `boards`, `join`
+   and `meters-setup` refuses with "No board here or in a parent folder." and starts nothing: tell the person, and
+   never open a board in a subfolder to make it pass.
 2. Run `board.py start`. It opens the page only when no page is open.
 3. Run `board.py status`, and read the items and transcript lines of the cards it names (`board.py query items
    stream=<id>`, `board.py query talk stream=<id>`). Keep the cards, the open and answered items, and the newest
@@ -153,12 +158,17 @@ folder as a background command (the Bash tool with `run_in_background`). `<name>
   once in the chat and start it again.
 - It ends with exit code 3 when another session's waiter already listens under the same name. Say so in the chat,
   do not start the waiter again under that name, and ask the person for this session's name.
+- It ends with exit code 4 and the line "The person closed this session's tab on the board: stop listening." when
+  the person closed this session's tab on the page. Stop waiting on the board: do not start the waiter again, and
+  say so in your next reply. The session can join again with `/board`.
 - The page's header has a session chip beside the need-you chip. It reads "running" while a card on the board has
   state `running`, or while a card of the home session has an answered item that you stamped `seenAt` and have not
   closed yet; "listening" while the home session's waiter is connected; and "away" otherwise, with the tooltip "No
   session is listening. Replies are read at Claude's next turn." A card owned by a session other than the home
   session says on its Updates side whether that session is listening. While the page knows more than one session,
-  every card shows a chip with its session. Never say you are listening unless your waiter runs.
+  every card shows a chip with its session. A session that owns a card and has had no waiter for a minute (ten
+  minutes while it has a running card or a reply not closed) is marked "not listening" on its session chips and its
+  tab, and for the home session on the header chip. Never say you are listening unless your waiter runs.
 - While a card has an answered item you have not stamped `seenAt` on (a reply or a note), its state pill reads "sent
   to Claude" in place of its state. Once you stamped `seenAt` at or after its `repliedAt` and until you close or
   reopen it, the pill reads "running" (the look of `running`, tooltip "Claude has read your reply and is working on
@@ -697,6 +707,8 @@ Several sessions may work behind one board, each on its own cards.
 - A second session on the same project is started by the person with a name of its own ("work on the board as
   <name>"). That name must differ from the home session's. A second session is never the home session. A session
   started with no such name is the home session.
+- Every `board.py` command, the waiter included, works on the board of the nearest folder from the current one up
+  that has `.claude/board.json` (see "Resume a board"). Run it from that folder or below it.
 - A second session can also work from another folder: it joined the board from there (see "Open a board"), and
   that folder's pointer names the board's folder and the session's name. Everything in this section holds for it
   the same way. It writes file paths on its cards as absolute paths, since the board belongs to another folder.
@@ -711,6 +723,8 @@ Several sessions may work behind one board, each on its own cards.
   its name as `owner`.
 - Each session runs its own waiter with its own name, and it wakes only for replies on that session's cards. The
   server refuses a second waiter under a name that already listens.
+- The person can close another session's tab on the page (the x beside it). The page archives that session's open
+  cards, their `owner` kept, and ends its waiter (exit code 4, see "Wake-up").
 - A session acts only on replies, notes and items on the cards it owns, and runs "Before a report" only on those.
   It leaves the other cards as they are, with no `seenAt` stamp, so their owner still sees the replies as new.
 - A card whose owner is not running is handled by nobody. Its replies wait until the home session takes the card

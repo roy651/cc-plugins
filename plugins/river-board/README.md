@@ -62,6 +62,10 @@ To update to a new version later, in this order:
   wakes the session with nothing typed in the chat. It says "running" while a card runs or the session works on a
   reply it has read, and "away" when no session listens. A card owned by a second session says whether that session
   is listening.
+- **"not listening"**: a session that owns a card on the board and has had no waiter connected for a minute is marked
+  "not listening" on its cards' session chips and its session tab, and, for the home session, on the header's chip.
+  Its replies wait until it listens again. A shorter gap, such as a reconnect, shows nothing. A busy session, one
+  with a running card or a reply it has not closed, gets ten minutes, since its waiter ends at every wake.
 - **"sent to Claude"**: while a reply or a note on a card waits for Claude to read it, the card's state pill says so.
 - **"running" on a read reply**: once Claude has read your reply and until it closes or reopens it, the card's state pill says "running".
 - **Parked cards with a due time**: a parked card shows under its title what it waits on and when it is due, in
@@ -91,7 +95,9 @@ To update to a new version later, in this order:
 - **A split view per viewer**, the toggle after Expand all: the cards as a list at the left (number, title, pills,
   summary, what comes next, last change) and the chosen card, open, at the right, as in Gmail or Outlook. Drag the
   line between them to resize the list (240 px to half the page; double-click for a third), and use Arrow Up and
-  Arrow Down in the list. Choosing a card does not mark it read. Below 720 px wide the page shows the stacked view.
+  Arrow Down in the list. The header stays put and the list and the card scroll each on their own; the Archive and
+  the Log sit at the end of the list. Hover a row for its whole title, summary and next step. Choosing a card does
+  not mark it read. Below 720 px wide the page shows the stacked view.
 - **Size and width per viewer** in the cog: Size zooms the whole page to 100, 110, 125, 140 or 150 percent, and
   Width sets the column to Narrow (920 px), Wide (1280 px, the default) or Full (the whole window).
 - **A header that keeps to one row**: the title (cut with an ellipsis on a short row, the full title on hover), a
@@ -134,6 +140,14 @@ folder with no board and other boards exist, the session lists them and asks whe
 join one. On join, `board.py join` writes `.claude/board.json` in that folder with `"mode": "joined"`, the board's
 folder and the session's name, and every `board.py` command there works on the joined board. The data stays in the
 home folder. The choice is kept in the folder: delete its `.claude/board.json` to choose again.
+
+`board.py` finds the board as git finds a repository: the nearest folder with a `.claude/board.json`, the current
+folder first and then its parents (`--project` names the folder instead). Inside the home folder the search stops
+at the home folder; outside it, it goes up to /. A symlinked folder is searched by its real path. A command run in
+a subfolder works on that board. With none, every command but `boards`, `join` and `meters-setup` refuses with "No
+board here or in a parent folder. Open one with /board, or join one." and starts no server. The status line's
+meters and the Stop hook do not search upward: a session in a subfolder, such as a sub-repo, does not feed the
+board.
 
 You never start or stop the server. `/board` starts it and opens the page once. It ends by itself after 30
 minutes with no page open and no waiter. A new server keeps the last one's address, so an open page reconnects by
@@ -200,8 +214,9 @@ Three more choices in the cog, each off by default and kept per viewer in the br
   and one per session, the home session first. Each tab counts the items that need you on its cards. A tab shows
   only its session's cards on the board and in the archive; the log stays whole. The tab you chose is kept, and the
   New work stream form starts on its session. The pencil beside a session's tab gives it a short label of your own
-  (at most 20 characters), shown to every viewer; an empty label brings the session's name back. With or without
-  tabs, while more than one session works on the board every card shows a chip with its session, by the tab's label
+  (at most 20 characters), shown to every viewer; an empty label brings the session's name back. The x beside
+  another session's tab closes it, after you confirm: its open cards go to the archive (Bring back to the board
+  restores each) and its waiter stops listening. With or without tabs, while more than one session works on the board every card shows a chip with its session, by the tab's label
   when it has one.
 - **Order cards manually**: cards stay where you put them, and a new card goes to the top. Drag a card by the six
   dots left of its state, or focus the dots and press Arrow Up or Arrow Down. The order is kept on the board
